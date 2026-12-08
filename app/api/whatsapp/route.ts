@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { STAFF_WHATSAPP } from "../../lib/otpRecipients";
 
 export async function POST(req: Request) {
   try {
@@ -16,6 +17,8 @@ export async function POST(req: Request) {
     const adminNumber = process.env.ADMIN_WHATSAPP_NUMBER;
     const ownerNumber = process.env.OWNER_WHATSAPP_NUMBER;
     const subAdminNumber = process.env.SUB_ADMIN_WHATSAPP_NUMBER;
+    // Ullas also gets every booking alert. Env var overrides; falls back to the number in otpRecipients.
+    const ullasNumber = process.env.ULLAS_WHATSAPP_NUMBER || STAFF_WHATSAPP.ullas;
 
     // Failsafe check for critical credentials
     if (!metaPhoneId || !metaToken) {
@@ -100,12 +103,13 @@ export async function POST(req: Request) {
       }),
     });
 
-    // --- 3. EXECUTE ALL 4 REQUESTS CONCURRENTLY ---
-    const [customerRes, adminRes, subAdminRes, ownerRes] = await Promise.allSettled([
+    // --- 3. EXECUTE ALL 5 REQUESTS CONCURRENTLY ---
+    const [customerRes, adminRes, subAdminRes, ownerRes, ullasRes] = await Promise.allSettled([
       customerPhone ? sendCustomerMessage : Promise.resolve(null),
       adminNumber ? sendStaffAlert(adminNumber) : Promise.resolve(null),
       subAdminNumber ? sendStaffAlert(subAdminNumber) : Promise.resolve(null),
-      ownerNumber ? sendStaffAlert(ownerNumber) : Promise.resolve(null)
+      ownerNumber ? sendStaffAlert(ownerNumber) : Promise.resolve(null),
+      ullasNumber ? sendStaffAlert(ullasNumber) : Promise.resolve(null)
     ]);
 
     // --- 4. ERROR LOGGING & RESPONSE ---
@@ -135,6 +139,7 @@ export async function POST(req: Request) {
     await checkStaffResponse(adminRes, "Admin");
     await checkStaffResponse(subAdminRes, "Sub-Admin");
     await checkStaffResponse(ownerRes, "Owner");
+    await checkStaffResponse(ullasRes, "Ullas");
 
     return NextResponse.json({ 
       success: true, 
