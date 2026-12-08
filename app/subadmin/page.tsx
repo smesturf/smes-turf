@@ -3676,14 +3676,24 @@ export default function SubAdminPage() {
                           type="number"
                           placeholder="Cash Amount"
                           value={cashAmount}
-                          onChange={(e) => setCashAmount(e.target.value)}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setCashAmount(v);
+                            // Auto-fill UPI with whatever is left of the due balance
+                            setUpiAmount(v === "" ? "" : String(Math.max(0, Number(selectedBooking?.balance_amount || 0) - Number(v))));
+                          }}
                           className="w-full p-3 bg-neutral-950 text-white border border-neutral-800 focus:border-lime-400 outline-none text-sm font-mono font-medium transition-colors"
                         />
                         <input
                           type="number"
                           placeholder="UPI Amount"
                           value={upiAmount}
-                          onChange={(e) => setUpiAmount(e.target.value)}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setUpiAmount(v);
+                            // Auto-fill Cash with whatever is left of the due balance
+                            setCashAmount(v === "" ? "" : String(Math.max(0, Number(selectedBooking?.balance_amount || 0) - Number(v))));
+                          }}
                           className="w-full p-3 bg-neutral-950 text-white border border-neutral-800 focus:border-lime-400 outline-none text-sm font-mono font-medium transition-colors"
                         />
                       </div>
