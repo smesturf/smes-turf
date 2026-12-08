@@ -26,6 +26,19 @@ const EMAIL_TO_ID: Record<string, string> = {
 export const staffIdFromEmail = (email?: string | null) =>
   EMAIL_TO_ID[(email || "").toLowerCase()] || null;
 
+// Display names, keyed by staff id (mirrors STAFF_ACCOUNTS in lib/staff.ts; no browser imports here)
+const STAFF_NAMES: Record<string, string> = {
+  abhay: "Abhay",
+  anand: "Anand K",
+  ullas: "Ullas",
+  sandesh: "Sandesh",
+  ravi: "Ravi",
+  coach: "Coach",
+};
+
+/** Name of the person behind a verified login (null if unknown). */
+export const staffNameFromId = (id?: string | null) => (id ? STAFF_NAMES[id] || null : null);
+
 const toWaPhone = (phone?: string) => {
   const cleaned = String(phone || "").replace(/\D/g, "");
   return cleaned.length === 10 ? `91${cleaned}` : cleaned;

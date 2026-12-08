@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import nodemailer from 'nodemailer';
-import { whatsappRecipients, staffIdFromEmail } from '../../lib/otpRecipients';
+import { whatsappRecipients, staffIdFromEmail, staffNameFromId } from '../../lib/otpRecipients';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -189,16 +189,40 @@ export async function POST(req: Request) {
         color: '#ef4444',
       };
 
+      // Work out WHO is asking from their login token (can't be faked from the browser).
+      // Unknown / missing token -> only Abhay gets the WhatsApp OTP.
+      let requesterId: string | null = null;
+      if (typeof body.accessToken === 'string' && body.accessToken) {
+        const { data: userData } = await supabase.auth.getUser(body.accessToken);
+        requesterId = staffIdFromEmail(userData?.user?.email);
+      }
+      // Name shown in the email + WhatsApp: the verified login name wins, with the role the page sent
+      // (e.g. "Ravi (Sub-Admin)"). If the token is missing we fall back to whatever the page sent.
+      const clientLabel = waClean(body.requestedBy || 'Staff', 80);
+      const verifiedName = staffNameFromId(requesterId);
+      const roleMatch = clientLabel.match(/\(([^)]+)\)\s*$/);
+      const requestedBy = verifiedName
+        ? waClean(roleMatch ? `${verifiedName} (${roleMatch[1]})` : verifiedName, 80)
+        : clientLabel;
+
       // Detail rows sent by the admin page (customer, date, time, refund, etc.)
-      const rows: { label: string; value: string }[] = Array.isArray(body.details)
+      const pageRows: { label: string; value: string }[] = Array.isArray(body.details)
         ? body.details
             .filter((r: any) => r && typeof r.label === 'string' && typeof r.value === 'string')
             .slice(0, 20)
         : [];
+      // Always show WHO is making the change at the top of the email.
+      // (Replaces the old hardcoded "Requested by: Sub-Admin" row from the sub-admin page.)
+      const emailRows: { label: string; value: string }[] = [
+        { label: 'Requested by', value: requestedBy },
+        ...pageRows.filter((r) => r.label !== 'Requested by'),
+      ];
+      // WhatsApp builds its own "who" text, so it gets the rows without "Requested by".
+      const rows = pageRows;
 
-      const detailsHtml = rows.length
+      const detailsHtml = emailRows.length
         ? `<table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:13px;">
-            ${rows
+            ${emailRows
               .map(
                 (r) => `<tr>
                   <td style="padding:8px 10px; border:1px solid #262626; color:#a3a3a3; width:38%; vertical-align:top;">${esc(r.label)}</td>
@@ -236,24 +260,15 @@ export async function POST(req: Request) {
       });
 
       // 3. Send to all three admins (email) AND on WhatsApp to Abhay + the requester, in parallel
-      const requestedBy = waClean(body.requestedBy || 'Staff', 80);
-
-      // Work out WHO is asking from their login token (can't be faked from the browser).
-      // Unknown / missing token -> only Abhay gets the WhatsApp OTP.
-      let requesterId: string | null = null;
-      if (typeof body.accessToken === 'string' && body.accessToken) {
-        const { data: userData } = await supabase.auth.getUser(body.accessToken);
-        requesterId = staffIdFromEmail(userData?.user?.email);
-      }
       const waTo = whatsappRecipients(requesterId);
       const emailPromise = transporter.sendMail({
         from: '"SMES Command Center" <sports@smesturf.com>', 
         to: "abhayispilot@gmail.com, anandsk551@gmail.com, rootdesign2019@gmail.com", // Multiple recipients
-        subject: `🔒 OTP ${otpCode} — ${info.title}`,
+        subject: `🔒 OTP ${otpCode} — ${info.title} — by ${requestedBy}`,
         // Plain-text version (shown by some mail apps) — the code sits on its own line for easy copying
         text:
           `${info.title}\n${info.summary}\n\n` +
-          rows.map((r) => `${r.label}: ${r.value}`).join('\n') +
+          emailRows.map((r) => `${r.label}: ${r.value}`).join('\n') +
           `\n\nRequested: ${requestedAt} (IST)\n\nOTP:\n${otpCode}\n\nThis code expires in ${OTP_TTL_MINUTES} minutes.`,
         html: `
           <div style="font-family: monospace; background: #0a0a0a; color: #fff; padding: 30px; border: 1px solid #333;">

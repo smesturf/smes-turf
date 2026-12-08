@@ -54,12 +54,12 @@ export async function GET(req: Request) {
   if (due.length === 0) return NextResponse.json({ success: true, sent: 0, note: "Everyone has paid" });
 
   const monthLabel = new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
-  const { sent, failed } = await sendFeeReminders({
+  const { sent, failed, reasons } = await sendFeeReminders({
     students: due.map((s: any) => ({ name: s.name, phone: s.phone })),
     month: monthLabel,
     fee: FIXED_COACHING_FEE,
     dueDay: FEE_DUE_DAY,
   });
 
-  return NextResponse.json({ success: true, sent, failed });
+  return NextResponse.json({ success: true, sent, failed, reasons });
 }
