@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import nodemailer from 'nodemailer';
+import { whatsappRecipients, staffIdFromEmail } from '../../lib/otpRecipients';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -76,21 +77,15 @@ const waClean = (v: unknown, max = 600) =>
     .trim()
     .slice(0, max);
 
-const waPhone = (phone?: string) => {
-  const cleaned = String(phone || '').replace(/\D/g, '');
-  return cleaned.length === 10 ? `91${cleaned}` : cleaned;
-};
-
-// Sends the "change request" message and then the OTP message to the admin + owner WhatsApp numbers.
+// Sends the "change request" message and then the OTP message to Abhay + the person who requested it
+// (just Abhay if Abhay is the requester).
 // Never throws: returns how many numbers got both messages, so the email OTP still works as a backup.
-async function sendWhatsAppOtp(opts: { otp: string; requestedBy: string; actionType: string; rows: { label: string; value: string }[] }) {
+async function sendWhatsAppOtp(opts: { to: string[]; otp: string; requestedBy: string; actionType: string; rows: { label: string; value: string }[] }) {
   const phoneId = process.env.META_PHONE_NUMBER_ID;
   const token = process.env.META_ACCESS_TOKEN;
-  const numbers = Array.from(
-    new Set([process.env.ADMIN_WHATSAPP_NUMBER, process.env.OWNER_WHATSAPP_NUMBER].map((n) => waPhone(n)).filter(Boolean))
-  );
+  const numbers = Array.from(new Set(opts.to));
   if (!phoneId || !token || numbers.length === 0) {
-    console.error('WhatsApp OTP skipped: missing META_PHONE_NUMBER_ID / META_ACCESS_TOKEN / admin numbers');
+    console.error('WhatsApp OTP skipped: missing META_PHONE_NUMBER_ID / META_ACCESS_TOKEN / recipients');
     return 0;
   }
 
@@ -240,8 +235,17 @@ export async function POST(req: Request) {
         },
       });
 
-      // 3. Send to all three admins (email) AND to the admin + owner WhatsApp numbers, in parallel
+      // 3. Send to all three admins (email) AND on WhatsApp to Abhay + the requester, in parallel
       const requestedBy = waClean(body.requestedBy || 'Staff', 80);
+
+      // Work out WHO is asking from their login token (can't be faked from the browser).
+      // Unknown / missing token -> only Abhay gets the WhatsApp OTP.
+      let requesterId: string | null = null;
+      if (typeof body.accessToken === 'string' && body.accessToken) {
+        const { data: userData } = await supabase.auth.getUser(body.accessToken);
+        requesterId = staffIdFromEmail(userData?.user?.email);
+      }
+      const waTo = whatsappRecipients(requesterId);
       const emailPromise = transporter.sendMail({
         from: '"SMES Command Center" <sports@smesturf.com>', 
         to: "abhayispilot@gmail.com, anandsk551@gmail.com, rootdesign2019@gmail.com", // Multiple recipients
@@ -270,7 +274,7 @@ export async function POST(req: Request) {
 
       const [emailRes, waCount] = await Promise.all([
         emailPromise.then(() => true).catch((e) => { console.error('OTP email failed:', e); return false; }),
-        sendWhatsAppOtp({ otp: otpCode, requestedBy, actionType: String(body.actionType), rows }),
+        sendWhatsAppOtp({ to: waTo, otp: otpCode, requestedBy, actionType: String(body.actionType), rows }),
       ]);
       // The OTP only counts as sent if at least one channel delivered it
       if (!emailRes && waCount === 0) throw new Error('OTP could not be delivered by email or WhatsApp');

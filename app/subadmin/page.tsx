@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../lib/supabase";
+import BackLogoutGuard from "../components/BackLogoutGuard";
 import StudentApplications from "../components/StudentApplications";
 import { getCurrentStaff, requireStaff, logPayment, ROLE_LABEL, type StaffInfo } from "../lib/staff";
 import { downloadMasterReport } from "../lib/excelReport";
@@ -71,20 +72,6 @@ type BatchTabType = "Morning Batch" | "Evening Batch";
 export default function SubAdminPage() {
   const router = useRouter();
 
-  // 🔙 Phone/browser back button: ask before leaving (leaving = logging out)
-  const handleLogoutRef = useRef<() => Promise<void>>(async () => {});
-  useEffect(() => {
-    window.history.pushState({ staffBackGuard: true }, "", window.location.href);
-    const onPopState = () => {
-      if (window.confirm("Are you sure you want to log out?")) {
-        handleLogoutRef.current();
-      } else {
-        window.history.pushState({ staffBackGuard: true }, "", window.location.href);
-      }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
 
 
   // 👤 Who is logged in (shown on every payment they collect)
@@ -1074,11 +1061,13 @@ export default function SubAdminPage() {
     setIsSendingOtp(true);
     try {
       const requester = await getCurrentStaff();
+      const { data: sessionData } = await supabase.auth.getSession();
       const response = await fetch("/api/admin-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "generate",
+          accessToken: sessionData?.session?.access_token || null,
           email: "sports@smesturf.com",
           actionType,
           requestedBy: requester ? `${requester.name} (${ROLE_LABEL[requester.role]})` : "Staff",
@@ -1458,7 +1447,6 @@ export default function SubAdminPage() {
     await supabase.auth.signOut({ scope: "local" });
     router.push("/staff");
   };
-  handleLogoutRef.current = handleLogout;
 
   // ⚡ FIX: Adjusted savePayment to properly accumulate cash/UPI on top of the original Razorpay advance
   const savePayment = async () => {
@@ -1680,6 +1668,7 @@ export default function SubAdminPage() {
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100 font-sans tracking-tight antialiased relative w-full overflow-x-hidden selection:bg-lime-400 selection:text-black">
+      <BackLogoutGuard onLogout={handleLogout} />
 
       {/* Animated Background */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">

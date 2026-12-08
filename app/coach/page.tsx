@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabase";
 import StudentApplications from "../components/StudentApplications";
+import BackLogoutGuard from "../components/BackLogoutGuard";
 import { getCurrentStaff, ROLE_LABEL, type StaffInfo } from "../lib/staff";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
@@ -602,6 +603,12 @@ export default function CoachPage() {
   /* ================================================================ */
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100 font-sans tracking-tight antialiased relative w-full overflow-x-hidden">
+      <BackLogoutGuard
+        onLogout={async () => {
+          await supabase.auth.signOut();
+          router.replace("/staff");
+        }}
+      />
       <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
         <div className="absolute top-0 inset-x-0 h-[520px] bg-gradient-to-b from-lime-500/10 via-transparent to-transparent" />
         <motion.div
