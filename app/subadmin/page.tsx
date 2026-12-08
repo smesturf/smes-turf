@@ -441,37 +441,58 @@ export default function SubAdminPage() {
   };
 
   const sendEmailReminders = async () => {
-    const pendingStudents = academyStudents.filter(s => isDue(s) && s.email);
-    const noEmailStudents = academyStudents.filter(s => isDue(s) && !s.email);
+    const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const dueStudents = academyStudents.filter(s => isDue(s));
+    const hasEmail = (s: any) => typeof s.email === "string" && s.email.trim() !== "";
+    const pendingStudents = dueStudents
+      .filter((s: any) => hasEmail(s) && EMAIL_RE.test(s.email.trim()))
+      .map((s: any) => ({ ...s, email: s.email.trim() }));
+    const noEmailStudents = dueStudents.filter((s: any) => !hasEmail(s));
+    const invalidEmailStudents = dueStudents.filter((s: any) => hasEmail(s) && !EMAIL_RE.test(s.email.trim()));
 
+    const skippedNote =
+      (noEmailStudents.length ? `\n\n⚠️ No email on file (${noEmailStudents.length}): ${noEmailStudents.map((s: any) => s.name).join(", ")}` : "") +
+      (invalidEmailStudents.length ? `\n\n⚠️ Invalid email (${invalidEmailStudents.length}): ${invalidEmailStudents.map((s: any) => `${s.name} (${s.email})`).join(", ")}` : "");
+
+    if (dueStudents.length === 0) {
+      alert("✅ All students have paid! No reminders needed.");
+      return;
+    }
     if (pendingStudents.length === 0) {
-      alert(noEmailStudents.length > 0
-        ? `⚠️ No pending students with valid email addresses. (${noEmailStudents.length} pending students are missing emails).`
-        : "✅ All students have paid! No reminders needed.");
+      alert(`⚠️ None of the ${dueStudents.length} due students has a valid email address.${skippedNote}`);
       return;
     }
 
-    const confirmed = confirm(`Are you sure you want to send official email reminders to ${pendingStudents.length} student(s) for the month of ${feeMonthLabel}?`);
+    const confirmed = confirm(
+      `${dueStudents.length} student(s) have dues for ${feeMonthLabel}.\n` +
+      `Email reminder will be sent to ${pendingStudents.length} of them.` + skippedNote +
+      `\n\nSend now?`
+    );
     if (!confirmed) return;
 
     setIsSendingEmails(true);
     try {
+      const { data: { session } } = await supabase.auth.getSession();
       const response = await fetch("/api/send-reminders", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token || ""}` },
         body: JSON.stringify({
           students: pendingStudents,
           month: feeMonthLabel,
           fee: FIXED_COACHING_FEE
         })
       });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result?.error || "Failed to send emails");
 
-      if (!response.ok) throw new Error("Failed to send emails");
-      
-      alert(`✅ Successfully dispatched ${pendingStudents.length} email reminders!`);
+      alert(
+        `✅ Emails sent: ${result.sent ?? pendingStudents.length}` +
+        (result.failedEmails?.length ? `\n❌ Failed (${result.failedEmails.length}): ${result.failedEmails.join(", ")}` : "") +
+        skippedNote.replace(/\n\n/g, "\n")
+      );
     } catch (error) {
       console.error(error);
-      alert("❌ Failed to send emails. Please check your internet connection.");
+      alert(`❌ Failed to send emails: ${(error as Error).message}`);
     } finally {
       setIsSendingEmails(false);
     }
