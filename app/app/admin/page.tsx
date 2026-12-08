@@ -534,6 +534,7 @@ export default function AdminPage() {
       alert(
         `✅ WhatsApp reminders sent: ${result.sent}` +
         (result.failed?.length ? `\n❌ Failed (${result.failed.length}): ${result.failed.join(", ")}` : "") +
+        (result.reasons?.length ? `\n🔎 Reason: ${result.reasons.join(" | ")}` : "") +
         (noPhone.length ? `\n⚠️ Skipped (no phone): ${noPhone.map((s: any) => s.name).join(", ")}` : "")
       );
     } catch (error) {

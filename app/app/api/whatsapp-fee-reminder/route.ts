@@ -22,8 +22,8 @@ export async function POST(req: Request) {
     if (!Array.isArray(students) || students.length === 0) {
       return NextResponse.json({ error: "No students supplied" }, { status: 400 });
     }
-    const { sent, failed } = await sendFeeReminders({ students, month, fee, dueDay });
-    return NextResponse.json({ success: true, sent, failed });
+    const { sent, failed, reasons } = await sendFeeReminders({ students, month, fee, dueDay });
+    return NextResponse.json({ success: true, sent, failed, reasons });
   } catch (error: any) {
     console.error("Fee reminder route error:", error);
     return NextResponse.json({ error: error?.message || "Internal Server Error" }, { status: 500 });
