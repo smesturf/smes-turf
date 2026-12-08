@@ -1062,9 +1062,13 @@ export default function AdminPage() {
   const loadRescheduleAvailableSlots = async (
     date: string,
     duration: number = rescheduleDuration,
-    court: string = rescheduleCourt
+    court: string = rescheduleCourt,
+    excludeId?: string | number | null
   ) => {
     if (!date) return;
+
+    // Use the explicit id when given (state may not be updated yet when Manage is clicked)
+    const ownId = excludeId ?? selectedManageBooking?.id ?? null;
 
     const { data: bookings } = await supabase
       .from("bookings")
@@ -1077,7 +1081,7 @@ export default function AdminPage() {
       .eq("booking_date", date);
 
     const allBusy = [
-      ...(bookings || []).filter((b: any) => !selectedManageBooking || b.id !== selectedManageBooking.id),
+      ...(bookings || []).filter((b: any) => ownId === null || b.id !== ownId),
       ...(blocked || [])
     ];
 
@@ -3580,7 +3584,7 @@ export default function AdminPage() {
                                 setRescheduleDuration(bDur);
                                 setRescheduleCourt(bCourt);
 
-                                loadRescheduleAvailableSlots(bDate, bDur, bCourt);
+                                loadRescheduleAvailableSlots(bDate, bDur, bCourt, booking.id);
                                 setShowManageModal(true);
                               }}
                               className="bg-neutral-900 hover:bg-fuchsia-950 border border-neutral-800 hover:border-fuchsia-800 text-fuchsia-400 hover:text-white text-xs font-mono uppercase font-black px-3 py-1.5 transition-colors whitespace-nowrap"
