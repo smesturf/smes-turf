@@ -37,6 +37,11 @@ export default function Home() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
+
+  // 📱 Phone-first customer flow: phone -> (lookup) -> new (name+email) -> ready
+  const [customerStage, setCustomerStage] = useState<"phone" | "lookup" | "new" | "ready">("phone");
+  const [isReturning, setIsReturning] = useState(false);
+  const autoFilledRef = useRef(false);
   
   const [sport, setSport] = useState("");
   const [bookingType, setBookingType] = useState("");
@@ -228,6 +233,64 @@ export default function Home() {
     };
     loadSettings();
   }, []);
+
+  /* -------- Phone-first customer lookup -------- */
+  useEffect(() => {
+    if (phone.length !== 10) {
+      setCustomerStage("phone");
+      setIsReturning(false);
+      if (autoFilledRef.current) {
+        // Details were auto-fetched for the previous number: clear them
+        setName("");
+        setEmail("");
+        autoFilledRef.current = false;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setCustomerStage("lookup");
+
+    (async () => {
+      let found: { customer_name?: string; email?: string } | null = null;
+      try {
+        const { data } = await supabase
+          .from("bookings")
+          .select("customer_name, email")
+          .eq("phone", phone)
+          .order("id", { ascending: false })
+          .limit(1);
+        if (data && data.length > 0 && data[0].customer_name && data[0].email) {
+          found = data[0];
+        }
+      } catch (e) {
+        console.log("Customer lookup failed, treating as new customer.");
+      }
+      if (cancelled) return;
+
+      if (found) {
+        // Old customer: fetch details and go straight to next step
+        setName(found.customer_name as string);
+        setEmail(found.email as string);
+        autoFilledRef.current = true;
+        setIsReturning(true);
+        setCustomerStage("ready");
+      } else {
+        // New customer: ask name + email, then Next
+        if (autoFilledRef.current) {
+          setName("");
+          setEmail("");
+          autoFilledRef.current = false;
+        }
+        setIsReturning(false);
+        setCustomerStage("new");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [phone]);
 
   /* -------- VIP Database Scanner & Special Percentage Offer Scanner -------- */
   useEffect(() => {
@@ -741,6 +804,7 @@ export default function Home() {
       });
 
       setName("");
+      setEmail("");
       setPhone("");
       setBookingDate("");
       setStartTime("");
@@ -1069,19 +1133,8 @@ export default function Home() {
             </motion.div>
 
             <div className="space-y-4 sm:space-y-6">
-              <motion.div variants={fadeUp} className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6">
-                <div className="space-y-2">
-                   <label className="text-xs font-mono uppercase text-neutral-400">Full Name</label>
-                  <input
-                    type="text"
-                    placeholder="Enter athlete name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="w-full p-4 bg-neutral-900/50 text-lime-400 font-bold border border-neutral-800 focus:border-lime-400 outline-none rounded-none transition-all text-base md:text-sm"
-                  />
-                </div>
-    
-                <div className="space-y-2 relative">
+              <motion.div variants={fadeUp} className="space-y-4 sm:space-y-6">
+                <div className="space-y-2 relative max-w-md">
                   <label className="text-xs font-mono uppercase text-neutral-400 flex justify-between items-end">
                     <span>Phone Number</span>
                     {phone.length === 10 && (isCheckingLoyalty || specialOffer || isRegularVIP) && (
@@ -1098,7 +1151,7 @@ export default function Home() {
                   </label>
                   <input
                     type="tel"
-                    placeholder="Active contact"
+                    placeholder="Enter your 10-digit number"
                     value={phone}
                     onChange={(e) => {
                       let sanitized = e.target.value.replace(/\D/g, "");
@@ -1108,20 +1161,82 @@ export default function Home() {
                     }}
                     className="w-full p-4 bg-neutral-900/50 text-white font-mono border border-neutral-800 focus:border-lime-400 outline-none rounded-none transition-all text-base md:text-sm"
                   />
+                  {customerStage === "phone" && (
+                    <p className="text-[10px] font-mono text-neutral-500">Enter your number to get started.</p>
+                  )}
+                  {customerStage === "lookup" && (
+                    <p className="text-[10px] font-mono text-lime-400 animate-pulse">Looking you up...</p>
+                  )}
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-xs font-mono uppercase text-neutral-400">Email Address</label>
-                  <input
-                    type="email"
-                    placeholder="Email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full p-4 bg-neutral-900/50 text-white font-mono border border-neutral-800 focus:border-lime-400 outline-none rounded-none transition-all text-base md:text-sm"
-                  />
-                </div>
+                {/* NEW CUSTOMER: ask name + email, then Next */}
+                {customerStage === "new" && (
+                  <div className="space-y-4">
+                    <p className="text-[11px] font-mono uppercase tracking-widest text-lime-400">
+                      Looks like you&apos;re new here — tell us a bit about yourself
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
+                      <div className="space-y-2">
+                        <label className="text-xs font-mono uppercase text-neutral-400">Full Name</label>
+                        <input
+                          type="text"
+                          placeholder="Enter athlete name"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          className="w-full p-4 bg-neutral-900/50 text-lime-400 font-bold border border-neutral-800 focus:border-lime-400 outline-none rounded-none transition-all text-base md:text-sm"
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-xs font-mono uppercase text-neutral-400">Email Address</label>
+                        <input
+                          type="email"
+                          placeholder="Email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          className="w-full p-4 bg-neutral-900/50 text-white font-mono border border-neutral-800 focus:border-lime-400 outline-none rounded-none transition-all text-base md:text-sm"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCustomerStage("ready")}
+                      disabled={!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())}
+                      className={`w-full sm:w-auto px-8 py-4 font-mono text-xs uppercase tracking-widest font-black transition-all ${
+                        !name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+                          ? "bg-neutral-900 border border-neutral-800 text-neutral-600 cursor-not-allowed"
+                          : "bg-lime-400 hover:bg-lime-300 text-black border border-lime-400"
+                      }`}
+                    >
+                      Next →
+                    </button>
+                  </div>
+                )}
+
+                {/* DETAILS CONFIRMED (returning auto-fetched, or new after Next) */}
+                {customerStage === "ready" && (
+                  <div className="flex items-center justify-between gap-3 bg-neutral-900/40 border border-neutral-800 px-4 py-3">
+                    <div className="min-w-0">
+                      <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500">
+                        {isReturning ? "Welcome back" : "Booking as"}
+                      </span>
+                      <span className="block text-sm font-bold text-lime-400 truncate">{name}</span>
+                      <span className="block text-[11px] font-mono text-neutral-400 truncate">{email}</span>
+                    </div>
+                    {!isReturning && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomerStage("new")}
+                        className="text-[10px] font-mono uppercase tracking-widest text-neutral-400 hover:text-lime-400 underline underline-offset-4"
+                      >
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                )}
               </motion.div>
 
+              {customerStage === "ready" && (
+              <>
               <motion.div variants={fadeUp} className="space-y-6">
                 <div className="space-y-2">
                   <label className="text-xs font-mono uppercase text-neutral-400">Sport Discipline</label>
@@ -1449,6 +1564,8 @@ export default function Home() {
                   </p>
                 ) : null}
               </motion.div>
+              </>
+              )}
             </div>
           </motion.div>
 
@@ -1683,7 +1800,7 @@ export default function Home() {
               }`}
             >
               {!name || !email || phone.length !== 10 
-                ? "Enter Name, Email & Phone" 
+                ? "Enter Phone Number to Begin" 
                 : !sport || !bookingType
                 ? "Select Sport & Scale"
                 : !startTime 
