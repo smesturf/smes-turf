@@ -71,6 +71,22 @@ type BatchTabType = "Morning Batch" | "Evening Batch";
 export default function SubAdminPage() {
   const router = useRouter();
 
+  // 🔙 Phone/browser back button: ask before leaving (leaving = logging out)
+  const handleLogoutRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    window.history.pushState({ staffBackGuard: true }, "", window.location.href);
+    const onPopState = () => {
+      if (window.confirm("Are you sure you want to log out?")) {
+        handleLogoutRef.current();
+      } else {
+        window.history.pushState({ staffBackGuard: true }, "", window.location.href);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+
   // 👤 Who is logged in (shown on every payment they collect)
   const [staff, setStaff] = useState<StaffInfo | null>(null);
   useEffect(() => {
@@ -385,6 +401,56 @@ export default function SubAdminPage() {
       setSlotTime("");
     }
   }, [availableAdminSlots, slotTime]);
+
+  // 💬 WhatsApp fee reminder for students who haven't paid (meant for use after the 5th)
+  const FEE_DUE_DAY = 5;
+  const [isSendingFeeWA, setIsSendingFeeWA] = useState(false);
+  const sendWhatsAppFeeReminders = async () => {
+    const dueStudents = academyStudents.filter((s: any) => isDue(s) && s.phone);
+    const noPhone = academyStudents.filter((s: any) => isDue(s) && !s.phone);
+
+    if (dueStudents.length === 0) {
+      alert(noPhone.length > 0
+        ? `⚠️ No unpaid students have a phone number. (${noPhone.length} unpaid students are missing phones).`
+        : "✅ All students have paid! No reminders needed.");
+      return;
+    }
+
+    const todayDay = Number(getTodayStr().slice(8, 10));
+    if (feeMonth === currentMonthYear && todayDay < FEE_DUE_DAY) {
+      if (!confirm(`Reminders start from the ${FEE_DUE_DAY}th; it is earlier than that. Send reminders anyway?`)) return;
+    }
+
+    if (!confirm(`Send WhatsApp fee reminders to ${dueStudents.length} unpaid student(s) for ${feeMonthLabel}?`)) return;
+
+    setIsSendingFeeWA(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const response = await fetch("/api/whatsapp-fee-reminder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token || ""}` },
+        body: JSON.stringify({
+          students: dueStudents.map((s: any) => ({ name: s.name, phone: s.phone })),
+          month: feeMonthLabel,
+          fee: FIXED_COACHING_FEE,
+          dueDay: FEE_DUE_DAY,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result?.error || "Failed to send WhatsApp reminders");
+
+      alert(
+        `✅ WhatsApp reminders sent: ${result.sent}` +
+        (result.failed?.length ? `\n❌ Failed (${result.failed.length}): ${result.failed.join(", ")}` : "") +
+        (noPhone.length ? `\n⚠️ Skipped (no phone): ${noPhone.map((s: any) => s.name).join(", ")}` : "")
+      );
+    } catch (error) {
+      console.error(error);
+      alert(`❌ Failed to send WhatsApp reminders: ${(error as Error).message}`);
+    } finally {
+      setIsSendingFeeWA(false);
+    }
+  };
 
   const sendEmailReminders = async () => {
     const pendingStudents = academyStudents.filter(s => isDue(s) && s.email);
@@ -1390,6 +1456,7 @@ export default function SubAdminPage() {
     await supabase.auth.signOut({ scope: "local" });
     router.push("/staff");
   };
+  handleLogoutRef.current = handleLogout;
 
   // ⚡ FIX: Adjusted savePayment to properly accumulate cash/UPI on top of the original Razorpay advance
   const savePayment = async () => {
@@ -2199,6 +2266,16 @@ export default function SubAdminPage() {
                       className={`bg-neutral-900 border border-neutral-800 text-red-400 hover:bg-red-950 hover:border-red-900 hover:text-white font-mono text-[10px] uppercase tracking-widest px-4 py-2.5 font-black transition-colors flex items-center gap-2 ${isSendingEmails ? "opacity-50 cursor-not-allowed" : ""}`}
                     >
                       {isSendingEmails ? "⏳ Dispatching..." : "📧 Email Due Reminders"}
+                    </motion.button>
+
+                    <motion.button
+                      whileHover={{ y: -2, boxShadow: "0 8px 25px rgba(163,230,53,0.25)" }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={sendWhatsAppFeeReminders}
+                      disabled={isSendingFeeWA}
+                      className={`bg-neutral-900 border border-neutral-800 text-lime-400 hover:bg-lime-950 hover:border-lime-900 hover:text-white font-mono text-[10px] uppercase tracking-widest px-4 py-2.5 font-black transition-colors flex items-center gap-2 ${isSendingFeeWA ? "opacity-50 cursor-not-allowed" : ""}`}
+                    >
+                      {isSendingFeeWA ? "⏳ Sending..." : "💬 WhatsApp Due Reminders"}
                     </motion.button>
                   </div>
 

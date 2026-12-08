@@ -1091,7 +1091,7 @@ export default function Home() {
                           : specialOffer
                           ? `${specialOffer.discount_percent}% Offer Found`
                           : isRegularVIP
-                          ? `VIP Spend: ₹${pastSpend}`
+                          ? "👑 VIP"
                           : ""}
                       </span>
                     )}
