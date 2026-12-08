@@ -1073,6 +1073,7 @@ export default function SubAdminPage() {
   const triggerOtpProtection = async (actionType: OtpActionType) => {
     setIsSendingOtp(true);
     try {
+      const requester = await getCurrentStaff();
       const response = await fetch("/api/admin-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1080,6 +1081,7 @@ export default function SubAdminPage() {
           action: "generate",
           email: "sports@smesturf.com",
           actionType,
+          requestedBy: requester ? `${requester.name} (${ROLE_LABEL[requester.role]})` : "Staff",
           details: buildOtpDetails(actionType),
         })
       });
@@ -3857,7 +3859,7 @@ export default function SubAdminPage() {
                 <div>
                   <h3 className="text-white font-black uppercase tracking-widest text-sm">Security Clearance</h3>
                   <p className="text-neutral-500 text-[10px] font-mono mt-1">
-                    An authorization code has been dispatched to the master admin emails.
+                    An authorization code has been dispatched to the master admin WhatsApp and emails.
                   </p>
                 </div>
               </div>

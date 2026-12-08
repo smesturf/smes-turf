@@ -56,6 +56,97 @@ const ACTION_INFO: Record<string, { title: string; summary: string; color: strin
   },
 };
 
+// ==========================================
+// WhatsApp alerts (Meta templates: smes_turf_change_request + smes_turf_otp)
+// ==========================================
+// {{2}} in smes_turf_change_request: "<requester> has requested to {{2}} for the booking {{3}}"
+const ACTION_VERB: Record<string, string> = {
+  cancel_refund: 'cancel (with refund)',
+  cancel_no_refund: 'cancel (no refund)',
+  reschedule: 'reschedule',
+  extend: 'extend',
+  upgrade_full: 'upgrade to Full Court',
+  update_settings: 'change pricing / academy hours',
+};
+
+const waClean = (v: unknown, max = 600) =>
+  String(v ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, max);
+
+const waPhone = (phone?: string) => {
+  const cleaned = String(phone || '').replace(/\D/g, '');
+  return cleaned.length === 10 ? `91${cleaned}` : cleaned;
+};
+
+// Sends the "change request" message and then the OTP message to the admin + owner WhatsApp numbers.
+// Never throws: returns how many numbers got both messages, so the email OTP still works as a backup.
+async function sendWhatsAppOtp(opts: { otp: string; requestedBy: string; actionType: string; rows: { label: string; value: string }[] }) {
+  const phoneId = process.env.META_PHONE_NUMBER_ID;
+  const token = process.env.META_ACCESS_TOKEN;
+  const numbers = Array.from(
+    new Set([process.env.ADMIN_WHATSAPP_NUMBER, process.env.OWNER_WHATSAPP_NUMBER].map((n) => waPhone(n)).filter(Boolean))
+  );
+  if (!phoneId || !token || numbers.length === 0) {
+    console.error('WhatsApp OTP skipped: missing META_PHONE_NUMBER_ID / META_ACCESS_TOKEN / admin numbers');
+    return 0;
+  }
+
+  const metaUrl = `https://graph.facebook.com/v20.0/${phoneId}/messages`;
+  const post = async (to: string, template: any) => {
+    const res = await fetch(metaUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'template', template }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data?.error?.message || 'Meta API error');
+    }
+  };
+
+  const summary =
+    opts.rows
+      .filter((r) => r.label !== 'Requested by')
+      .map((r) => `${r.label}: ${r.value}`)
+      .join(' | ') || 'details not available';
+
+  const results = await Promise.allSettled(
+    numbers.map(async (to) => {
+      // 1) who is asking for what
+      await post(to, {
+        name: 'smes_turf_change_request',
+        language: { code: 'en' },
+        components: [
+          {
+            type: 'body',
+            parameters: [
+              { type: 'text', text: waClean(opts.requestedBy || 'Staff', 80) }, // {{1}}
+              { type: 'text', text: waClean(ACTION_VERB[opts.actionType] || 'make a change', 80) }, // {{2}}
+              { type: 'text', text: waClean(summary) }, // {{3}}
+            ],
+          },
+        ],
+      });
+      // 2) the code itself (authentication template with the Copy code button)
+      await post(to, {
+        name: 'smes_turf_otp',
+        language: { code: 'en' },
+        components: [
+          { type: 'body', parameters: [{ type: 'text', text: opts.otp }] },
+          { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: opts.otp }] },
+        ],
+      });
+    })
+  );
+  results.forEach((r) => {
+    if (r.status === 'rejected') console.error('WhatsApp OTP failed:', r.reason);
+  });
+  return results.filter((r) => r.status === 'fulfilled').length;
+}
+
 const esc = (v: unknown) =>
   String(v ?? '')
     .slice(0, 300)
@@ -149,8 +240,9 @@ export async function POST(req: Request) {
         },
       });
 
-      // 3. Send to all three admins
-      await transporter.sendMail({
+      // 3. Send to all three admins (email) AND to the admin + owner WhatsApp numbers, in parallel
+      const requestedBy = waClean(body.requestedBy || 'Staff', 80);
+      const emailPromise = transporter.sendMail({
         from: '"SMES Command Center" <sports@smesturf.com>', 
         to: "abhayispilot@gmail.com, anandsk551@gmail.com, rootdesign2019@gmail.com", // Multiple recipients
         subject: `🔒 OTP ${otpCode} — ${info.title}`,
@@ -176,7 +268,14 @@ export async function POST(req: Request) {
         `,
       });
 
-      return NextResponse.json({ success: true, message: 'OTP Sent' });
+      const [emailRes, waCount] = await Promise.all([
+        emailPromise.then(() => true).catch((e) => { console.error('OTP email failed:', e); return false; }),
+        sendWhatsAppOtp({ otp: otpCode, requestedBy, actionType: String(body.actionType), rows }),
+      ]);
+      // The OTP only counts as sent if at least one channel delivered it
+      if (!emailRes && waCount === 0) throw new Error('OTP could not be delivered by email or WhatsApp');
+
+      return NextResponse.json({ success: true, message: 'OTP Sent', email: emailRes, whatsapp: waCount });
     }
 
     // Action 2: Verify the OTP (used by booking actions)

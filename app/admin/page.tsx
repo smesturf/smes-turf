@@ -1415,6 +1415,7 @@ export default function AdminPage() {
   const triggerOtpProtection = async (actionType: OtpActionType) => {
     setIsSendingOtp(true);
     try {
+      const requester = await getCurrentStaff();
       const response = await fetch("/api/admin-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1422,6 +1423,7 @@ export default function AdminPage() {
           action: "generate",
           email: "sports@smesturf.com",
           actionType,
+          requestedBy: requester ? `${requester.name} (${ROLE_LABEL[requester.role]})` : "Staff",
           details: buildOtpDetails(actionType),
         })
       });
@@ -3155,7 +3157,7 @@ export default function AdminPage() {
                 </div>
 
                 <div className="p-3 border border-amber-500/30 bg-amber-500/10 text-[11px] font-mono text-amber-200 leading-relaxed">
-                  🔒 Saving needs an OTP sent to the master admin email. Changes show for customers the next time they load the booking page. Bookings already made are not changed.
+                  🔒 Saving needs an OTP sent to the master admin WhatsApp and email. Changes show for customers the next time they load the booking page. Bookings already made are not changed.
                 </div>
 
                 {/* Price per hour */}
@@ -4854,7 +4856,7 @@ export default function AdminPage() {
                   Security Check
                 </h2>
                 <p className="text-neutral-400 text-[11px] mt-2 font-mono leading-relaxed">
-                  To authorize this modification, please enter the 6-digit OTP sent to the <span className="text-white font-bold">master admin emails</span>.
+                  To authorize this modification, please enter the 6-digit OTP sent to the <span className="text-white font-bold">master admin WhatsApp and emails</span>.
                 </p>
               </div>
 
