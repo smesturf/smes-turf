@@ -9,6 +9,7 @@ import { downloadMasterReport } from "../lib/excelReport";
 import { logAudit } from "../lib/audit";
 import AuditLogPanel from "../components/AuditLogPanel";
 import BackLogoutGuard from "../components/BackLogoutGuard";
+import UpiQr from "../components/UpiQr";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
 
 /* ------------------------------------------------------------------ */
@@ -4280,7 +4281,7 @@ export default function AdminPage() {
                   >
                     <div className="flex flex-col items-center justify-center p-4 bg-neutral-900 border border-neutral-800 rounded-md mt-2">
                       <span className="text-[10px] font-mono text-neutral-400 uppercase tracking-widest mb-3">Scan to Pay</span>
-                      <img src="/scanner.jpeg" alt="UPI QR Code" className="w-48 h-48 object-contain rounded-md border border-neutral-700 shadow-[0_0_15px_rgba(163,230,53,0.1)]" />
+                      <UpiQr amount={paymentType === "Full UPI" ? Number(selectedBooking?.balance_amount || 0) : Number(upiAmount || 0)} />
                     </div>
 
                     {paymentType === "Cash + UPI" && (
