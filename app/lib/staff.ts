@@ -131,5 +131,5 @@ export async function logPayment(entry: {
       collected_by_role: entry.staff.role,
     },
   ]);
-  if (error) console.log("payment_log insert failed:", error.message);
+  if (error) console.error("payment_log insert failed:", error.message);
 }

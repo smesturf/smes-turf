@@ -2,6 +2,13 @@ import { NextResponse } from "next/server";
 import Razorpay from "razorpay";
 import { createClient } from "@supabase/supabase-js";
 import { findCourtAvailability } from "../../lib/booking-rules";
+import {
+  LOYALTY_START_DATE,
+  LOYALTY_REWARD,
+  LOYALTY_BOOKING_COLUMNS,
+  summarizeLoyalty,
+  isRewardAvailable,
+} from "../../lib/loyalty";
 
 // Initialize Server Supabase
 const supabase = createClient(
@@ -13,11 +20,6 @@ const razorpay = new Razorpay({
   key_id: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID!,
   key_secret: process.env.RAZORPAY_KEY_SECRET!,
 });
-
-// Loyalty rules (keep in sync with the booking page and /api/verify-booking)
-const LOYALTY_START_DATE = "2026-09-21";
-const LOYALTY_STEP = 11000;
-const LOYALTY_REWARD = 1000;
 
 export async function POST(req: Request) {
   try {
@@ -95,32 +97,16 @@ export async function POST(req: Request) {
         if (vipRows && vipRows.length > 0) {
           const { data: pastRows, error: pastError } = await supabase
             .from("bookings")
-            .select("duration_minutes, booking_type, total_amount, loyalty_discount, booking_status")
+            .select(LOYALTY_BOOKING_COLUMNS)
             .ilike("email", cleanEmail)
             .eq("phone", phone)
             .gte("booking_date", LOYALTY_START_DATE);
           if (pastError) throw pastError;
 
-          let totalSpend = 0;
-          let loyaltyGivenTotal = 0;
-          (pastRows || []).forEach((b: any) => {
-            // Cancelled bookings don't count toward spend, and their reward is given back
-            if (String(b.booking_status || "").toLowerCase().includes("cancel")) return;
-
-            const m = b.duration_minutes || 60;
-            const rate = b.booking_type === "Half Court" ? rates.half_hour : rates.full_hour;
-            let pastBase = Math.round((m / 60) * rate);
-            if (b.total_amount !== null && b.total_amount !== undefined && b.total_amount > pastBase) {
-              pastBase = b.total_amount;
-            }
-            totalSpend += pastBase;
-            loyaltyGivenTotal += Number(b.loyalty_discount || 0);
-          });
+          const { totalSpend, loyaltyGivenTotal } = summarizeLoyalty(pastRows, rates);
 
           // Includes the booking being made now (same rule as the booking page)
-          const earned = Math.floor((totalSpend + baseAmount) / LOYALTY_STEP);
-          const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
-          loyaltyEligible = earned > used;
+          loyaltyEligible = isRewardAvailable(totalSpend, baseAmount, loyaltyGivenTotal);
         }
       } catch {
         loyaltyCheckOk = false; // can't verify loyalty right now → accept either total

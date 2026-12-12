@@ -50,7 +50,7 @@ export async function POST(req: Request) {
         .maybeSingle();
 
       if (existingBooking) {
-        console.log("Duplicate prevented in Webhook: Order already exists.");
+        console.info("Duplicate prevented in Webhook: Order already exists.");
         return NextResponse.json({ success: true, message: "Booking already handled by frontend" });
       }
 

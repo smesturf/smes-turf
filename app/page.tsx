@@ -6,6 +6,21 @@ import Link from "next/link";
 import Script from "next/script";
 import Image from "next/image";
 import { supabase } from "./lib/supabase";
+import {
+  LOYALTY_START_DATE,
+  LOYALTY_STEP,
+  LOYALTY_REWARD,
+  LOYALTY_BOOKING_COLUMNS,
+  summarizeLoyalty,
+  rewardsEarnedFrom,
+  rewardsUsedFrom,
+  amountToNextReward,
+} from "./lib/loyalty";
+import {
+  BUSINESS_PHONE_TEL,
+  BUSINESS_PHONE_DISPLAY,
+  BUSINESS_WHATSAPP_URL,
+} from "./lib/config";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
 
 /* ------------------------------------------------------------------ */
@@ -28,12 +43,7 @@ const slotItem = {
   show: { opacity: 1, scale: 1, y: 0, transition: { duration: 0.25, ease: easeOut } },
 };
 
-/* ------------------------------------------------------------------ */
-/* Loyalty constants                                                 */
-/* ------------------------------------------------------------------ */
-const LOYALTY_START_DATE = "2026-09-21"; // spend counts from this date
-const LOYALTY_STEP = 11000; // every ₹11,000 of spend earns 1 reward
-const LOYALTY_REWARD = 1000; // each reward = ₹1,000 off
+/* Loyalty rules live in ./lib/loyalty (shared with the booking APIs) */
 
 /* ------------------------------------------------------------------ */
 /* Main Component                                                    */
@@ -197,7 +207,7 @@ export default function Home() {
           setWeather({ temp, condition });
         }
       } catch (e) {
-        console.log("Weather node sync isolated.");
+        console.warn("Weather sync failed.");
       }
     };
     fetchWeather();
@@ -219,7 +229,7 @@ export default function Home() {
         });
         setRainForecast(map);
       } catch (e) {
-        console.log("Rain forecast unavailable.");
+        console.warn("Rain forecast unavailable.");
       }
     };
     fetchRain();
@@ -239,7 +249,7 @@ export default function Home() {
           }
         });
       } catch (e) {
-        console.log("Using default pricing.");
+        console.warn("Using default pricing.");
       }
     };
     loadSettings();
@@ -275,7 +285,7 @@ export default function Home() {
           found = data[0];
         }
       } catch (e) {
-        console.log("Customer lookup failed, treating as new customer.");
+        console.warn("Customer lookup failed, treating as new customer.");
       }
       if (cancelled) return;
 
@@ -361,7 +371,7 @@ export default function Home() {
 
         const { data: bookingData, error: bookingError } = await supabase
           .from("bookings")
-          .select("duration_minutes, booking_type, total_amount, loyalty_discount, booking_status")
+          .select(LOYALTY_BOOKING_COLUMNS)
           .ilike("email", cleanEmail)
           .eq("phone", phone)
           .gte("booking_date", LOYALTY_START_DATE);
@@ -372,34 +382,12 @@ export default function Home() {
           return;
         }
 
-        // Total value of all bookings (at the normal hourly price)
-        let totalSpend = 0;
-        // Rewards ALREADY used = sum of the ₹ actually recorded as loyalty discount
-        let loyaltyGivenTotal = 0;
-
-        (bookingData || []).forEach((b: any) => {
-          // Cancelled bookings don't count toward spend, and their reward is given back
-          if (String(b.booking_status || "").toLowerCase().includes("cancel")) return;
-
-          const mins = b.duration_minutes || 60;
-          const isHalf = b.booking_type === "Half Court";
-          let base = Math.round((mins / 60) * (isHalf ? pricing.half_hour : pricing.full_hour));
-
-          // If an offline booking has a higher manual total, trust it
-          if (b.total_amount !== null && b.total_amount !== undefined && b.total_amount > base) {
-            base = b.total_amount;
-          }
-
-          totalSpend += base;
-          loyaltyGivenTotal += Number(b.loyalty_discount || 0);
-        });
-
-        const earned = Math.floor(totalSpend / LOYALTY_STEP);
-        const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
+        // Total spend + rewards already used (see ./lib/loyalty)
+        const { totalSpend, loyaltyGivenTotal } = summarizeLoyalty(bookingData, pricing);
 
         setPastSpend(totalSpend);
-        setRewardsEarned(earned);
-        setRewardsUsed(used);
+        setRewardsEarned(rewardsEarnedFrom(totalSpend));
+        setRewardsUsed(rewardsUsedFrom(loyaltyGivenTotal));
       } catch (err) {
         if (!cancelled) {
           console.error("Loyalty check failed:", err);
@@ -460,7 +448,7 @@ export default function Home() {
   // 🏆 Rewards earned INCLUDING the booking being made right now.
   // A reward unlocks as soon as total spend REACHES each ₹11,000 mark, so the booking
   // that reaches or crosses the mark gets the reward on that same booking.
-  const rewardsEarnedNow = Math.floor((pastSpend + baseAmount) / LOYALTY_STEP);
+  const rewardsEarnedNow = rewardsEarnedFrom(pastSpend, baseAmount);
   const isDiscountAvailable = rewardsEarnedNow > rewardsUsed;
 
   // Price label for the session-length dropdown
@@ -637,7 +625,7 @@ export default function Home() {
       .in("booking_date", [prevDateStr, currentDateStr]);
 
     if (error) {
-      console.log(error);
+      console.error(error);
       return;
     }
 
@@ -984,7 +972,7 @@ export default function Home() {
               <motion.a
                 whileHover={{ y: -2, borderColor: "rgba(163,230,53,0.6)" }}
                 whileTap={{ scale: 0.97 }}
-                href="https://wa.me/918073064676"
+                href={BUSINESS_WHATSAPP_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-white text-[10px] sm:text-xs font-mono uppercase tracking-wider p-3 rounded-none transition-colors text-center flex items-center justify-center gap-2"
@@ -1026,7 +1014,7 @@ export default function Home() {
               <motion.a
                 whileHover={{ y: -2, borderColor: "rgba(163,230,53,0.6)" }}
                 whileTap={{ scale: 0.97 }}
-                href="tel:+918073064676"
+                href={`tel:${BUSINESS_PHONE_TEL}`}
                 className="bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-white text-[10px] sm:text-xs font-mono uppercase tracking-wider p-3 transition-colors text-center flex items-center justify-center gap-2 col-span-2"
               >
                 <svg className="w-4 h-4 fill-lime-400 shrink-0" viewBox="0 0 24 24">
@@ -1683,7 +1671,7 @@ export default function Home() {
                       <p className="mt-2 text-[11px] font-mono font-bold text-fuchsia-300">
                         {isDiscountAvailable
                           ? `🎁 Reward unlocked · ₹${LOYALTY_REWARD.toLocaleString("en-IN")} off`
-                          : `Spend ₹${(LOYALTY_STEP - (pastSpend % LOYALTY_STEP)).toLocaleString("en-IN")} more to unlock ₹${LOYALTY_REWARD.toLocaleString("en-IN")} off`}
+                          : `Spend ₹${amountToNextReward(pastSpend).toLocaleString("en-IN")} more to unlock ₹${LOYALTY_REWARD.toLocaleString("en-IN")} off`}
                       </p>
                       <div className="flex justify-between mt-2 text-[9px] font-mono text-fuchsia-500">
                         <span>Total spend: ₹{pastSpend}</span>
@@ -1854,7 +1842,7 @@ export default function Home() {
 
           <div className="flex flex-col items-center md:items-end gap-2 font-mono text-[9px] sm:text-[10px] text-neutral-400 uppercase tracking-widest">
             <div className="flex flex-wrap justify-center md:justify-end gap-x-6 gap-y-2">
-              <div><span className="text-lime-500">P:</span> +91 8073064676</div>
+              <div><span className="text-lime-500">P:</span> {BUSINESS_PHONE_DISPLAY}</div>
               <div><span className="text-lime-500">E:</span> smesturf@gmail.com</div>
               <div><span className="text-lime-500">L:</span> Mysuru, Karnataka</div>
             </div>

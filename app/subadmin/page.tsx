@@ -9,66 +9,11 @@ import { getCurrentStaff, requireStaff, logPayment, ROLE_LABEL, type StaffInfo }
 import { downloadMasterReport } from "../lib/excelReport";
 import UpiQr from "../components/UpiQr";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
+import { easeOut, fadeUp, stagger, rowItem, getTodayStr, getTomorrowStr, shiftMonth, monthLabelOf, istMonthOfTimestamp, istDayOfTimestamp, fmtAddedOn, isDue, COACHING_START_MONTH, HALF_FEE_FROM_DAY, type BatchTabType } from "../lib/staffShared";
 
 /* ------------------------------------------------------------------ */
 /* Motion Presets                                                     */
 /* ------------------------------------------------------------------ */
-const easeOut = [0.22, 1, 0.36, 1] as const;
-
-const fadeUp = {
-  hidden: { opacity: 0, y: 24 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.6, ease: easeOut } },
-};
-
-const stagger = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06, delayChildren: 0.05 } },
-};
-
-const rowItem = {
-  hidden: { opacity: 0, x: -12 },
-  show: { opacity: 1, x: 0, transition: { duration: 0.35, ease: easeOut } },
-};
-
-// ⚙️ Midnight Rollover Helpers 
-const getTodayStr = () => {
-  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-};
-const getTomorrowStr = () => {
-  const tomorrowDate = new Date();
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-  return tomorrowDate.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-};
-
-// 🇮🇳 Month helpers (always IST, so the month rolls over at IST midnight on the 1st)
-const shiftMonth = (ym: string, delta: number) => {
-  const [y, m] = ym.split("-").map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-};
-const monthLabelOf = (ym: string) => {
-  const [y, m] = ym.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
-};
-const istMonthOfTimestamp = (ts?: string) =>
-  ts ? new Date(ts).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7) : "";
-const istDayOfTimestamp = (ts?: string) =>
-  ts ? Number(new Date(ts).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(8, 10)) : 0;
-const fmtAddedOn = (ts?: string) =>
-  ts
-    ? new Date(ts).toLocaleString("en-GB", {
-        timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
-        hour: "2-digit", minute: "2-digit", hour12: true,
-      })
-    : "-";
-// A student "owes" a month only if they have no settled payment AND had already joined by then
-const isDue = (s: any) => s.payment_status !== "settled" && s.payment_status !== "not_enrolled";
-// Coaching started in September 2026 — no earlier months are shown anywhere
-const COACHING_START_MONTH = "2026-09";
-// Students who join on or after this day of the month can pay half the fee for that first month
-const HALF_FEE_FROM_DAY = 13;
-
-type BatchTabType = "Morning Batch" | "Evening Batch";
 
 export default function SubAdminPage() {
   const router = useRouter();
@@ -666,7 +611,7 @@ export default function SubAdminPage() {
       .order("booking_date", { ascending: true })
       .order("start_time", { ascending: true });
 
-    if (error) { console.log(error); return; }
+    if (error) { console.error(error); return; }
 
     setBookings(data || []);
 
@@ -1465,7 +1410,7 @@ export default function SubAdminPage() {
         isNewStudent: (s: any) => { const j = new Date(s.created_at); const n = new Date(); return j.getMonth() === n.getMonth() && j.getFullYear() === n.getFullYear(); },
       });
     } catch (err: any) {
-      console.log("Excel export failed:", err);
+      console.error("Excel export failed:", err);
       alert("Excel export failed: " + (err?.message || err) + "\n\nMake sure the 'exceljs' package is installed (npm install exceljs).");
     }
   };

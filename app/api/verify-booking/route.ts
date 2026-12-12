@@ -3,16 +3,18 @@ import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import nodemailer from "nodemailer";
 import { convert12to24, findCourtAvailability } from "../../lib/booking-rules";
+import {
+  LOYALTY_START_DATE,
+  LOYALTY_REWARD,
+  LOYALTY_BOOKING_COLUMNS,
+  summarizeLoyalty,
+  isRewardAvailable,
+} from "../../lib/loyalty";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
-
-// Loyalty rules (keep in sync with the booking page)
-const LOYALTY_START_DATE = "2026-09-21";
-const LOYALTY_STEP = 11000; // every ₹11,000 of spend earns 1 reward
-const LOYALTY_REWARD = 1000; // each reward = ₹1,000 off
 
 export async function POST(req: Request) {
   try {
@@ -39,7 +41,7 @@ export async function POST(req: Request) {
         .maybeSingle();
 
       if (existingOrder) {
-        console.log("Duplicate prevented: Order already processed by webhook or client.");
+        console.info("Duplicate prevented: Order already processed by webhook or client.");
         return NextResponse.json({ success: true, booking: existingOrder });
       }
     }
@@ -155,7 +157,7 @@ export async function POST(req: Request) {
     if (!specialApplies && vipData && vipData.length > 0) {
       const { data: pastBookings, error: pastError } = await supabase
         .from("bookings")
-        .select("duration_minutes, booking_type, total_amount, loyalty_discount, booking_status")
+        .select(LOYALTY_BOOKING_COLUMNS)
         .ilike("email", cleanEmail)
         .eq("phone", bookingDetails.phone)
         .gte("booking_date", LOYALTY_START_DATE);
@@ -164,31 +166,10 @@ export async function POST(req: Request) {
         // Never give a discount we could not verify
         console.error("Loyalty lookup failed, no loyalty discount applied:", pastError);
       } else {
-        let totalSpend = 0; // value of all past bookings at normal price
-        let loyaltyGivenTotal = 0; // ₹ of loyalty discount already given
-
-        (pastBookings || []).forEach((b: any) => {
-          // Cancelled bookings don't count toward spend, and their reward is given back
-          if (String(b.booking_status || "").toLowerCase().includes("cancel")) return;
-
-          const m = b.duration_minutes || 60;
-          const isHalf = b.booking_type === "Half Court";
-          let pastBase = Math.round((m / 60) * (isHalf ? rates.half_hour : rates.full_hour));
-
-          // Trust a manual total_amount if it is higher than the calculation
-          if (b.total_amount !== null && b.total_amount !== undefined && b.total_amount > pastBase) {
-            pastBase = b.total_amount;
-          }
-
-          totalSpend += pastBase;
-          loyaltyGivenTotal += Number(b.loyalty_discount || 0);
-        });
+        const { totalSpend, loyaltyGivenTotal } = summarizeLoyalty(pastBookings, rates);
 
         // Includes the booking being made now (same rule as the booking page)
-        const earned = Math.floor((totalSpend + basePrice) / LOYALTY_STEP);
-        const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
-
-        if (earned > used) {
+        if (isRewardAvailable(totalSpend, basePrice, loyaltyGivenTotal)) {
           loyaltyDiscount = Math.min(LOYALTY_REWARD, basePrice);
           discount = loyaltyDiscount;
         }

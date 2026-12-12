@@ -11,133 +11,12 @@ import AuditLogPanel from "../components/AuditLogPanel";
 import BackLogoutGuard from "../components/BackLogoutGuard";
 import UpiQr from "../components/UpiQr";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
+import { easeOut, fadeUp, stagger, rowItem, getTodayStr, getTomorrowStr, coachingInputCls, coachingLabelCls, shiftMonth, monthLabelOf, istMonthOfTimestamp, istDayOfTimestamp, fmtAddedOn, isDue, COACHING_START_MONTH, HALF_FEE_FROM_DAY, type BatchTabType } from "../lib/staffShared";
+import { DAY_NAMES, ALL_SLOT_LABELS, SLOT_STEP, RANGE_MIN, RANGE_MAX, TimeRange, minsToLabel, FROM_OPTIONS, TO_OPTIONS, rangesToSlots, slotsToRanges, rangesText } from "../lib/slotRanges";
 
 /* ------------------------------------------------------------------ */
 /* Motion Presets                                                     */
 /* ------------------------------------------------------------------ */
-const easeOut = [0.22, 1, 0.36, 1] as const;
-
-const fadeUp = {
-  hidden: { opacity: 0, y: 24 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.6, ease: easeOut } },
-};
-
-const stagger = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06, delayChildren: 0.05 } },
-};
-
-const rowItem = {
-  hidden: { opacity: 0, x: -12 },
-  show: { opacity: 1, x: 0, transition: { duration: 0.35, ease: easeOut } },
-};
-
-// ⚙️ Midnight Rollover Helpers 
-const getTodayStr = () => {
-  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-};
-const getTomorrowStr = () => {
-  const tomorrowDate = new Date();
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-  return tomorrowDate.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-};
-
-// Shared styling for coaching form fields (16px on phones so iOS doesn't zoom on focus)
-const coachingInputCls =
-  "w-full p-3.5 min-h-[48px] bg-neutral-950 border border-neutral-800 focus:border-lime-400 outline-none text-base sm:text-sm font-medium text-white placeholder:text-neutral-600 transition-colors rounded-none";
-const coachingLabelCls = "text-[11px] font-mono uppercase tracking-widest text-neutral-400";
-
-// 🇮🇳 Month helpers (always IST, so the month rolls over at IST midnight on the 1st)
-const shiftMonth = (ym: string, delta: number) => {
-  const [y, m] = ym.split("-").map(Number);
-  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-};
-const monthLabelOf = (ym: string) => {
-  const [y, m] = ym.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
-};
-const istMonthOfTimestamp = (ts?: string) =>
-  ts ? new Date(ts).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7) : "";
-const istDayOfTimestamp = (ts?: string) =>
-  ts ? Number(new Date(ts).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(8, 10)) : 0;
-// "Added on" stamp shown in the student's history, always in IST
-const fmtAddedOn = (ts?: string) =>
-  ts
-    ? new Date(ts).toLocaleString("en-GB", {
-        timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
-        hour: "2-digit", minute: "2-digit", hour12: true,
-      })
-    : "-";
-// A student "owes" a month only if they have no settled payment AND had already joined by then
-const isDue = (s: any) => s.payment_status !== "settled" && s.payment_status !== "not_enrolled";
-
-// Coaching started in September 2026 — no earlier months are shown anywhere
-const COACHING_START_MONTH = "2026-09";
-
-// New students who join on or after this day of the month can pay half the fee for that first month
-const HALF_FEE_FROM_DAY = 13;
-
-const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-// 30-minute slot labels exactly as the customer page uses them (5:00 AM – 10:30 PM)
-const ALL_SLOT_LABELS: string[] = (() => {
-  const out: string[] = [];
-  for (let mins = 5 * 60; mins <= 22 * 60 + 30; mins += 30) {
-    const h24 = Math.floor(mins / 60);
-    const m = mins % 60;
-    const ap = h24 >= 12 ? "PM" : "AM";
-    const h12 = h24 % 12 || 12;
-    out.push(`${String(h12).padStart(2, "0")}:${m === 0 ? "00" : "30"} ${ap}`);
-  }
-  return out;
-})();
-
-// ⏱️ Academy hours are picked as "from → to" ranges; they are expanded to the same 30-min slot
-// labels as before when saving, so the customer page and the API need no change.
-const SLOT_STEP = 30;
-const RANGE_MIN = 5 * 60; // 05:00 AM
-const RANGE_MAX = 23 * 60; // 11:00 PM (end of the last 30-min slot, 10:30 PM)
-type TimeRange = { from: number; to: number }; // minutes since midnight
-
-const minsToLabel = (mins: number) => {
-  const h24 = Math.floor(mins / 60);
-  const m = mins % 60;
-  const ap = h24 >= 12 ? "PM" : "AM";
-  const h12 = h24 % 12 || 12;
-  return `${String(h12).padStart(2, "0")}:${m === 0 ? "00" : "30"} ${ap}`;
-};
-const FROM_OPTIONS: number[] = (() => {
-  const out: number[] = [];
-  for (let m = RANGE_MIN; m < RANGE_MAX; m += SLOT_STEP) out.push(m);
-  return out;
-})();
-const TO_OPTIONS: number[] = FROM_OPTIONS.map((m) => m + SLOT_STEP);
-
-const rangesToSlots = (ranges: TimeRange[]): string[] => {
-  const set = new Set<number>();
-  ranges.forEach((r) => {
-    for (let m = r.from; m < r.to; m += SLOT_STEP) set.add(m);
-  });
-  return [...set].sort((a, b) => a - b).map(minsToLabel);
-};
-const slotsToRanges = (slots: string[]): TimeRange[] => {
-  const byLabel = new Map(FROM_OPTIONS.map((m) => [minsToLabel(m), m]));
-  const mins = slots
-    .map((l) => byLabel.get(l))
-    .filter((m): m is number => m !== undefined)
-    .sort((a, b) => a - b);
-  const out: TimeRange[] = [];
-  mins.forEach((m) => {
-    const last = out[out.length - 1];
-    if (last && last.to === m) last.to = m + SLOT_STEP;
-    else if (!last || m >= last.to) out.push({ from: m, to: m + SLOT_STEP });
-  });
-  return out;
-};
-const rangesText = (ranges: TimeRange[]) =>
-  ranges.map((r) => `${minsToLabel(r.from)} – ${minsToLabel(r.to)}`).join(", ");
-
-type BatchTabType = "Morning Batch" | "Evening Batch";
 
 export default function AdminPage() {
   const router = useRouter();
@@ -946,7 +825,7 @@ export default function AdminPage() {
       .order("booking_date", { ascending: true })
       .order("start_time", { ascending: true });
 
-    if (error) { console.log(error); return; }
+    if (error) { console.error(error); return; }
 
     const sanitizedBookings = (data || []).map((b: any) => ({
       ...b,
@@ -1930,7 +1809,7 @@ export default function AdminPage() {
         auditLog: auditRows,
       });
     } catch (err: any) {
-      console.log("Excel export failed:", err);
+      console.error("Excel export failed:", err);
       alert("Excel export failed: " + (err?.message || err) + "\n\nMake sure the 'exceljs' package is installed (npm install exceljs).");
     }
   };

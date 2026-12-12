@@ -102,7 +102,7 @@ export async function POST(request: Request) {
     failedEmails.forEach((e) => console.error("Reminder failed for", e));
     const sent = results.length - failedEmails.length;
 
-    console.log(`[reminders] by=${userData.user.id} month="${month}" sent=${sent} failed=${failedEmails.length} skipped=${skipped}`);
+    console.info(`[reminders] by=${userData.user.id} month="${month}" sent=${sent} failed=${failedEmails.length} skipped=${skipped}`);
 
     return NextResponse.json(
       { success: failedEmails.length === 0, sent, failed: failedEmails.length, skipped, failedEmails },
