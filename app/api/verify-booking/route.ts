@@ -9,12 +9,17 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
+// Loyalty rules (keep in sync with the booking page)
+const LOYALTY_START_DATE = "2026-09-21";
+const LOYALTY_STEP = 11000; // every ₹11,000 of spend earns 1 reward
+const LOYALTY_REWARD = 1000; // each reward = ₹1,000 off
+
 export async function POST(req: Request) {
   try {
     const { paymentData, bookingDetails } = await req.json();
 
     // 1. CRYPTOGRAPHIC VERIFICATION
-    const secret = process.env.RAZORPAY_KEY_SECRET!; 
+    const secret = process.env.RAZORPAY_KEY_SECRET!;
 
     if (paymentData !== "CHECK_ONLY") {
       const generatedSignature = crypto
@@ -86,11 +91,12 @@ export async function POST(req: Request) {
     );
 
     if (!availability || !availability.isAvailable) {
-       return NextResponse.json({ error: availability?.error || "Court not available" }, { status: 409 });
+      return NextResponse.json({ error: availability?.error || "Court not available" }, { status: 409 });
     }
 
     // ⚡ 5. BULLETPROOF SERVER-SIDE MATH (Overrides old cached tabs)
     const mins = Number(bookingDetails.duration);
+    const cleanEmail = String(bookingDetails.email || "").trim().toLowerCase();
 
     // Hourly rates come from the admin-controlled settings (falls back to the original rates)
     let rates = { full_hour: 2200, half_hour: 1100 };
@@ -121,7 +127,7 @@ export async function POST(req: Request) {
       const { data: offerRows } = await supabase
         .from("customer_discounts")
         .select("discount_percent, start_date, end_date")
-        .ilike("email", String(bookingDetails.email || "").trim().toLowerCase())
+        .ilike("email", cleanEmail)
         .eq("phone", bookingDetails.phone)
         .order("created_at", { ascending: false })
         .limit(1);
@@ -134,62 +140,66 @@ export async function POST(req: Request) {
       /* no offer */
     }
 
-    // ⚡ Check VIP Spend Database safely in the backend
+    // ⚡ Check VIP status + loyalty reward in the backend
     const { data: vipData } = await supabase
       .from("regular_customers")
       .select("id")
-      .eq("email", bookingDetails.email)
+      .ilike("email", cleanEmail)
       .eq("phone", bookingDetails.phone)
       .limit(1);
 
     // Loyalty ₹1000 only applies when no special offer is active (same as the booking page)
     let discount = specialDiscount;
-    if (!specialApplies && vipData && vipData.length > 0) {
-      const { data: pastBookings } = await supabase
-        .from("bookings")
-        .select("duration_minutes, booking_type, total_amount")
-        .eq("email", bookingDetails.email)
-        .eq("phone", bookingDetails.phone)
-        .gte("booking_date", "2026-09-21");
-        
-      let pastTotalBase = 0;
-      let pastTotalPaid = 0;
+    let loyaltyDiscount = 0; // ✅ saved on the booking so the reward counts as "used"
 
-      if (pastBookings && pastBookings.length > 0) {
-        pastBookings.forEach((b: any) => {
+    if (!specialApplies && vipData && vipData.length > 0) {
+      const { data: pastBookings, error: pastError } = await supabase
+        .from("bookings")
+        .select("duration_minutes, booking_type, total_amount, loyalty_discount")
+        .ilike("email", cleanEmail)
+        .eq("phone", bookingDetails.phone)
+        .gte("booking_date", LOYALTY_START_DATE);
+
+      if (pastError) {
+        // Never give a discount we could not verify
+        console.error("Loyalty lookup failed, no loyalty discount applied:", pastError);
+      } else {
+        let totalSpend = 0; // value of all past bookings at normal price
+        let loyaltyGivenTotal = 0; // ₹ of loyalty discount already given
+
+        (pastBookings || []).forEach((b: any) => {
           const m = b.duration_minutes || 60;
           const isHalf = b.booking_type === "Half Court";
-          let pastBase = Math.round((m / 60) * (isHalf ? 1100 : 2200));
-          
-          // ⚡ FIX: Trust manual total_amount if it's higher than the calculation
-          if (b.total_amount !== null && b.total_amount > pastBase) {
-              pastBase = b.total_amount;
+          let pastBase = Math.round((m / 60) * (isHalf ? rates.half_hour : rates.full_hour));
+
+          // Trust a manual total_amount if it is higher than the calculation
+          if (b.total_amount !== null && b.total_amount !== undefined && b.total_amount > pastBase) {
+            pastBase = b.total_amount;
           }
 
-          pastTotalBase += pastBase;
-          pastTotalPaid += (b.total_amount !== null ? b.total_amount : pastBase);
+          totalSpend += pastBase;
+          loyaltyGivenTotal += Number(b.loyalty_discount || 0);
         });
-      }
 
-      const earnedDiscounts = Math.floor(pastTotalBase / 11000);
-      
-      // ⚡ FIX: Math.max prevents false negative discounts
-      const discountsReceived = Math.max(0, Math.round((pastTotalBase - pastTotalPaid) / 1000));
+        const earned = Math.floor(totalSpend / LOYALTY_STEP);
+        const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
 
-      if (earnedDiscounts > discountsReceived) {
-        discount = 1000;
+        if (earned > used) {
+          loyaltyDiscount = Math.min(LOYALTY_REWARD, basePrice);
+          discount = loyaltyDiscount;
+        }
       }
     }
 
     // Force the correct mathematical totals
     const fullTotal = Math.max(0, basePrice - discount);
-    const advancePaid = Math.min(200, fullTotal); 
+    const advancePaid = Math.min(200, fullTotal);
     const balanceDue = fullTotal - advancePaid;
 
     // 6. SECURE SERVER-SIDE DATABASE INSERTION
     const datePart = bookingDetails.bookingDate.replace(/-/g, "");
     const timePart = bookingDetails.startTime.substring(0, 5).replace(":", "");
-    const randomTag = Math.floor(1000 + Math.random() * 9000); 
+    const randomTag = Math.floor(1000 + Math.random() * 9000);
     const bookingReference = `SMES-${datePart}-${timePart}-${randomTag}`;
 
     const { data: insertedData, error } = await supabase.from("bookings").insert([
@@ -197,18 +207,19 @@ export async function POST(req: Request) {
         booking_reference: bookingReference,
         customer_name: bookingDetails.name,
         phone: bookingDetails.phone,
-        email: bookingDetails.email, 
+        email: bookingDetails.email,
         booking_type: bookingDetails.bookingType,
         court_number: availability.court,
         sport: bookingDetails.sport,
         booking_date: bookingDetails.bookingDate,
         start_time: convert12to24(bookingDetails.startTime),
         duration_minutes: Number(bookingDetails.duration),
-        total_amount: fullTotal, 
-        advance_amount: advancePaid,              
-        balance_amount: balanceDue,                       
-        payment_method: "UPI",              
-        upi_received: advancePaid,                 
+        total_amount: fullTotal,
+        loyalty_discount: loyaltyDiscount, // ✅ NEW: records the ₹1000 reward when given
+        advance_amount: advancePaid,
+        balance_amount: balanceDue,
+        payment_method: "UPI",
+        upi_received: advancePaid,
         cash_received: 0,
         payment_completed: balanceDue <= 0,
         payment_date: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
@@ -254,7 +265,7 @@ export async function POST(req: Request) {
           customerName: safeName,
           email: bookingDetails.email,
           date: bookingDetails.bookingDate,
-          time: safeTimeFormat, 
+          time: safeTimeFormat,
           duration: bookingDetails.duration,
           sport: safeSport,
           court: availability.court,

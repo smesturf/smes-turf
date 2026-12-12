@@ -29,6 +29,13 @@ const slotItem = {
 };
 
 /* ------------------------------------------------------------------ */
+/* Loyalty constants                                                 */
+/* ------------------------------------------------------------------ */
+const LOYALTY_START_DATE = "2026-09-21"; // spend counts from this date
+const LOYALTY_STEP = 11000; // every ₹11,000 of spend earns 1 reward
+const LOYALTY_REWARD = 1000; // each reward = ₹1,000 off
+
+/* ------------------------------------------------------------------ */
 /* Main Component                                                    */
 /* ------------------------------------------------------------------ */
 export default function Home() {
@@ -42,13 +49,13 @@ export default function Home() {
   const [isReturning, setIsReturning] = useState(false);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const autoFilledRef = useRef(false);
-  
+
   const [sport, setSport] = useState("");
   const [bookingType, setBookingType] = useState("");
-  
+
   const [bookingDate, setBookingDate] = useState("");
   const [startTime, setStartTime] = useState("");
-  const [duration, setDuration] = useState(""); 
+  const [duration, setDuration] = useState("");
 
   const [bookedSlots, setBookedSlots] = useState<string[]>([]);
   // Slots that are blocked for Half Court too (2 half bookings, a full booking, admin block, academy)
@@ -57,9 +64,11 @@ export default function Home() {
   const [academyBlockedSlots, setAcademyBlockedSlots] = useState<string[]>([]);
   // Slot the customer tapped that is only available as Half Court (waiting for confirmation)
   const [pendingHalfSlot, setPendingHalfSlot] = useState<string | null>(null);
-  
+
   // 🏆 VIP LOYALTY TRACKER & SPECIAL OFFER STATE
   const [pastSpend, setPastSpend] = useState(0);
+  const [rewardsEarned, setRewardsEarned] = useState(0);
+  const [rewardsUsed, setRewardsUsed] = useState(0);
   const [isDiscountAvailable, setIsDiscountAvailable] = useState(false);
   const [isRegularVIP, setIsRegularVIP] = useState(false);
   const [isCheckingLoyalty, setIsCheckingLoyalty] = useState(false);
@@ -91,6 +100,9 @@ export default function Home() {
   const [successData, setSuccessData] = useState<any>(null);
 
   const autoPassRef = useRef<HTMLDivElement>(null);
+
+  // Ticks every minute and whenever bookings change (also re-runs the VIP check)
+  const [liveTick, setLiveTick] = useState(0);
 
   /* -------- HELPER: TIME RANGE FORMATTER -------- */
   const getTimeRangeLabel = (startTimeStr: string, durationMins: number | string) => {
@@ -171,11 +183,11 @@ export default function Home() {
       try {
         const res = await fetch("https://api.open-meteo.com/v1/forecast?latitude=12.3400&longitude=76.6100&current_weather=true");
         const data = await res.json();
-        
+
         if (data?.current_weather) {
           const temp = Math.round(data.current_weather.temperature);
           const code = data.current_weather.weathercode;
-          
+
           let condition = "Clear Conditions";
           if (code >= 1 && code <= 3) condition = "Partly Cloudy";
           if (code >= 45 && code <= 48) condition = "Fog Warning";
@@ -293,13 +305,29 @@ export default function Home() {
 
   /* -------- VIP Database Scanner & Special Percentage Offer Scanner -------- */
   useEffect(() => {
+    let cancelled = false;
+
+    const resetLoyalty = () => {
+      setIsRegularVIP(false);
+      setPastSpend(0);
+      setRewardsEarned(0);
+      setRewardsUsed(0);
+      setIsDiscountAvailable(false);
+    };
+
     const checkLoyalty = async () => {
       const cleanEmail = email.trim().toLowerCase();
-      if (cleanEmail.includes("@") && cleanEmail.includes(".") && phone.length === 10) {
-        setIsCheckingLoyalty(true);
+      if (!(cleanEmail.includes("@") && cleanEmail.includes(".") && phone.length === 10)) {
+        setSpecialOffer(null);
+        resetLoyalty();
+        return;
+      }
 
+      setIsCheckingLoyalty(true);
+
+      try {
         // 1. Check for Special Percentage Discount (Tournament Practice Offer)
-        const { data: offerData } = await supabase
+        const { data: offerData, error: offerError } = await supabase
           .from("customer_discounts")
           .select("discount_percent, start_date, end_date, reason")
           .ilike("email", cleanEmail)
@@ -307,93 +335,105 @@ export default function Home() {
           .order("created_at", { ascending: false })
           .limit(1);
 
-        if (offerData && offerData.length > 0) {
-          setSpecialOffer(offerData[0]);
-        } else {
-          setSpecialOffer(null);
-        }
+        if (cancelled) return;
+        if (offerError) console.error("Special offer lookup failed:", offerError);
+        setSpecialOffer(offerData && offerData.length > 0 ? offerData[0] : null);
 
-        // 2. Check Regular VIP Loyalty (₹11,000 Tracker)
-        const { data: vipData } = await supabase
+        // 2. Check Regular VIP Loyalty (₹11,000 tracker)
+        const { data: vipData, error: vipError } = await supabase
           .from("regular_customers")
           .select("id")
           .ilike("email", cleanEmail)
           .eq("phone", phone)
           .limit(1);
 
-        if (vipData && vipData.length > 0) {
-          setIsRegularVIP(true);
-          
-          const { data: bookingData } = await supabase
-            .from("bookings")
-            .select("duration_minutes, booking_type, total_amount")
-            .ilike("email", cleanEmail)
-            .eq("phone", phone)
-            .gte("booking_date", "2026-09-21"); 
-            
-          let pastTotalBase = 0;
-          let pastTotalPaid = 0;
+        if (cancelled) return;
+        if (vipError) {
+          console.error("VIP lookup failed (check Row Level Security):", vipError);
+          resetLoyalty();
+          return;
+        }
 
-          if (bookingData && bookingData.length > 0) {
-            bookingData.forEach((b: any) => {
-              const mins = b.duration_minutes || 60;
-              const isHalf = b.booking_type === "Half Court";
-              let base = Math.round((mins / 60) * (isHalf ? 1100 : 2200));
-              
-              // ⚡ FIX: If offline booking has a higher manual total, trust it!
-              if (b.total_amount !== null && b.total_amount > base) {
-                  base = b.total_amount;
-              }
+        if (!vipData || vipData.length === 0) {
+          resetLoyalty();
+          return;
+        }
 
-              pastTotalBase += base;
-              pastTotalPaid += (b.total_amount !== null ? b.total_amount : base);
-            });
+        setIsRegularVIP(true);
+
+        const { data: bookingData, error: bookingError } = await supabase
+          .from("bookings")
+          .select("duration_minutes, booking_type, total_amount, loyalty_discount")
+          .ilike("email", cleanEmail)
+          .eq("phone", phone)
+          .gte("booking_date", LOYALTY_START_DATE);
+
+        if (cancelled) return;
+        if (bookingError) {
+          console.error("Loyalty bookings lookup failed:", bookingError);
+          setIsDiscountAvailable(false);
+          return;
+        }
+
+        // Total value of all bookings (at the normal hourly price)
+        let totalSpend = 0;
+        // Rewards ALREADY used = sum of the ₹ actually recorded as loyalty discount
+        let loyaltyGivenTotal = 0;
+
+        (bookingData || []).forEach((b: any) => {
+          const mins = b.duration_minutes || 60;
+          const isHalf = b.booking_type === "Half Court";
+          let base = Math.round((mins / 60) * (isHalf ? pricing.half_hour : pricing.full_hour));
+
+          // If an offline booking has a higher manual total, trust it
+          if (b.total_amount !== null && b.total_amount !== undefined && b.total_amount > base) {
+            base = b.total_amount;
           }
 
-          const earnedDiscounts = Math.floor(pastTotalBase / 11000);
-          
-          // ⚡ FIX: Math.max(0) absolutely prevents negative discounts from glitching the system
-          const discountsReceived = Math.max(0, Math.round((pastTotalBase - pastTotalPaid) / 1000));
-          
-          setPastSpend(pastTotalBase);
-          setIsDiscountAvailable(earnedDiscounts > discountsReceived);
+          totalSpend += base;
+          loyaltyGivenTotal += Number(b.loyalty_discount || 0);
+        });
 
-        } else {
-          setIsRegularVIP(false);
-          setPastSpend(0);
-          setIsDiscountAvailable(false);
+        const earned = Math.floor(totalSpend / LOYALTY_STEP);
+        const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
+
+        setPastSpend(totalSpend);
+        setRewardsEarned(earned);
+        setRewardsUsed(used);
+        setIsDiscountAvailable(earned > used);
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Loyalty check failed:", err);
+          resetLoyalty();
         }
-        setIsCheckingLoyalty(false);
-      } else {
-        setSpecialOffer(null);
-        setIsRegularVIP(false);
-        setPastSpend(0);
-        setIsDiscountAvailable(false);
+      } finally {
+        if (!cancelled) setIsCheckingLoyalty(false);
       }
     };
-    
+
     const timeout = setTimeout(checkLoyalty, 600);
-    return () => clearTimeout(timeout);
-  }, [email, phone]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
+  }, [email, phone, pricing, liveTick]);
 
   /* -------- IST Strict Min Date & Lively Refresh -------- */
   const getLocalDateString = () =>
     new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
-  const [liveTick, setLiveTick] = useState(0);
-
   useEffect(() => {
     setMinDate(getLocalDateString());
-    
+
     const interval = setInterval(() => setLiveTick(t => t + 1), 60000);
 
     const channel = supabase
       .channel("public:customer_sync")
       .on("postgres_changes", { event: "*", schema: "public", table: "bookings" }, () => {
-        setLiveTick(t => t + 1); 
+        setLiveTick(t => t + 1);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "blocked_slots" }, () => {
-        setLiveTick(t => t + 1); 
+        setLiveTick(t => t + 1);
       })
       .subscribe();
 
@@ -461,12 +501,12 @@ export default function Home() {
     ? Math.round((baseAmount * Number(specialOffer?.discount_percent || 0)) / 100)
     : 0;
 
-  const isLoyaltyDiscount = !isSpecialOfferValid && isRegularVIP && isDiscountAvailable;
-  const loyaltyDiscountAmount = isLoyaltyDiscount ? 1000 : 0;
+  const isLoyaltyDiscount = !isSpecialOfferValid && isRegularVIP && isDiscountAvailable && baseAmount > 0;
+  const loyaltyDiscountAmount = isLoyaltyDiscount ? Math.min(LOYALTY_REWARD, baseAmount) : 0;
   const discountAmount = specialDiscountAmount + loyaltyDiscountAmount;
-  
+
   const totalAmount = Math.max(0, baseAmount - discountAmount);
-  
+
   const advanceAmount = Math.min(200, totalAmount);
   const advanceWithFee = advanceAmount > 0 ? advanceAmount + 5 : 0;
 
@@ -485,7 +525,7 @@ export default function Home() {
 
   const isSlotAvailableFor = (slot: string, blockedList: string[]) => {
     if (!bookingDate || !duration || !bookingType) return false;
-    
+
     const [time, ampm] = slot.split(" ");
     let [hours, minutes] = time.split(":").map(Number);
     if (ampm === "PM" && hours !== 12) hours += 12;
@@ -494,18 +534,18 @@ export default function Home() {
 
     const endMinutes = slotMinutes + Number(duration);
     if (endMinutes > 23 * 60) return false;
-    
+
     const segmentsNeeded = Number(duration) / 30;
     const slotIndex = allSlots.indexOf(slot);
     if (slotIndex === -1) return false;
-    
+
     for (let i = 0; i < segmentsNeeded; i++) {
       const targetIndex = slotIndex + i;
       if (targetIndex >= allSlots.length) return false;
       const nextSlot = allSlots[targetIndex];
       if (blockedList.includes(nextSlot)) return false;
     }
-    
+
     const today = getLocalDateString();
     if (bookingDate && bookingDate < today) return false;
     if (bookingDate !== today) return true;
@@ -516,7 +556,7 @@ export default function Home() {
     });
     const [currentHours, currentMins] = istTimeStr.split(":").map(Number);
     const currentMinutes = currentHours * 60 + currentMins;
-    
+
     return slotMinutes > currentMinutes;
   };
 
@@ -573,7 +613,7 @@ export default function Home() {
   }, [bookingDate, bookedSlots, duration, bookingType, liveTick]);
 
   const loadBookedSlots = async (dateStr: string) => {
-    if (!bookingType) return; 
+    if (!bookingType) return;
 
     const selectedDate = new Date(`${dateStr}T00:00:00+05:30`);
     const prevDate = new Date(selectedDate.getTime() - 24 * 60 * 60 * 1000);
@@ -588,7 +628,7 @@ export default function Home() {
 
     const { data: blockedData } = await supabase
       .from("blocked_slots")
-      .select("start_time, duration_minutes, court_number, booking_date") 
+      .select("start_time, duration_minutes, court_number, booking_date")
       .in("booking_date", [prevDateStr, currentDateStr]);
 
     if (error) {
@@ -600,7 +640,7 @@ export default function Home() {
 
     const processSlots = (dataArray: any[] | null, isBlock = false) => {
       if (!dataArray) return;
-      
+
       dataArray.forEach((slot: any) => {
         if (!slot.start_time) return;
         const time = slot.start_time.substring(0, 5);
@@ -617,7 +657,7 @@ export default function Home() {
           } else if (slot.booking_date === prevDateStr) {
             if (currentMinute >= 24 * 60) {
               isSlotForToday = true;
-              currentMinute = currentMinute - (24 * 60); 
+              currentMinute = currentMinute - (24 * 60);
             }
           }
 
@@ -628,20 +668,20 @@ export default function Home() {
             const hour12 = hour24 % 12 || 12;
             const slotLabel = `${String(hour12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${ampm}`;
 
-            let type = slot.booking_type; 
-            
+            let type = slot.booking_type;
+
             if (isBlock) {
-               if (slot.court_number === "Full Court" || slot.court_number === "Both Courts" || !slot.court_number) {
-                  type = "Full Court";
-               } else {
-                  type = "Half Court";
-               }
+              if (slot.court_number === "Full Court" || slot.court_number === "Both Courts" || !slot.court_number) {
+                type = "Full Court";
+              } else {
+                type = "Half Court";
+              }
             }
 
             if (type === "Full Court") {
-              slotCounts[slotLabel] = 999; 
+              slotCounts[slotLabel] = 999;
             } else {
-              slotCounts[slotLabel] = (slotCounts[slotLabel] || 0) + 1; 
+              slotCounts[slotLabel] = (slotCounts[slotLabel] || 0) + 1;
             }
           }
         }
@@ -657,9 +697,9 @@ export default function Home() {
       // Half Court is blocked only when both halves are taken (or a full booking/block exists)
       if (count >= 2) halfBlocked.push(slot);
       if (bookingType === "Full Court") {
-        if (count >= 1) blocked.push(slot); 
+        if (count >= 1) blocked.push(slot);
       } else {
-        if (count >= 2) blocked.push(slot); 
+        if (count >= 2) blocked.push(slot);
       }
     });
 
@@ -690,7 +730,7 @@ export default function Home() {
       return;
     }
 
-    setIsPaymentLoading(true); 
+    setIsPaymentLoading(true);
 
     try {
       const response = await fetch("/api/create-order", {
@@ -703,6 +743,7 @@ export default function Home() {
           bookingType,
           amount: advanceWithFee,
           totalAmount,
+          loyaltyDiscount: loyaltyDiscountAmount,
           name,
           phone,
           email,
@@ -715,7 +756,7 @@ export default function Home() {
       if (!response.ok) {
         setIsPaymentLoading(false);
         alert(`❌ ${orderData.error || "Slot is no longer available. Please select another time."}`);
-        loadBookedSlots(bookingDate); 
+        loadBookedSlots(bookingDate);
         return;
       }
 
@@ -732,12 +773,12 @@ export default function Home() {
         prefill: {
           name: name,
           email: email,
-          contact: `+91${phone}`, 
+          contact: `+91${phone}`,
         },
         readonly: {
           name: true,
           email: true,
-          contact: true, 
+          contact: true,
         },
       };
 
@@ -767,7 +808,9 @@ export default function Home() {
         body: JSON.stringify({
           paymentData,
           bookingDetails: {
-            name, phone, email, sport, bookingType, bookingDate, startTime, duration, totalAmount
+            name, phone, email, sport, bookingType, bookingDate, startTime, duration, totalAmount,
+            // ✅ Recorded on the booking so the reward is counted as "used"
+            loyaltyDiscount: loyaltyDiscountAmount,
           }
         }),
       });
@@ -824,7 +867,7 @@ export default function Home() {
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100 font-sans tracking-tight antialiased relative w-full overflow-x-hidden">
-      
+
       <Script id="razorpay-js" src="https://checkout.razorpay.com/v1/checkout.js" strategy="lazyOnload" />
 
       {/* Background */}
@@ -869,12 +912,12 @@ export default function Home() {
           <div className="flex flex-col items-center lg:items-start text-center lg:text-left w-full lg:w-auto">
             <motion.div variants={fadeUp} className="flex items-center justify-center lg:justify-start gap-3 sm:gap-6 w-full">
               <div className="relative w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 shrink-0 rounded-full overflow-hidden border-2 border-lime-400/40 shadow-[0_0_20px_rgba(163,230,53,0.15)] bg-neutral-900">
-                <Image 
-                  src="/photos/logo.png" 
-                  alt="SMES Turf Logo" 
-                  fill 
-                  className="object-cover" 
-                  priority 
+                <Image
+                  src="/photos/logo.png"
+                  alt="SMES Turf Logo"
+                  fill
+                  className="object-cover"
+                  priority
                   unoptimized={true}
                 />
               </div>
@@ -897,7 +940,7 @@ export default function Home() {
               variants={fadeUp}
               className="text-base sm:text-lg md:text-xl font-medium tracking-normal text-neutral-400 mt-5 sm:mt-6 max-w-xl mx-auto lg:mx-0 text-center lg:text-left px-2 lg:px-0"
             >
-               Premium multisport arena built for high-performance{" "}
+              Premium multisport arena built for high-performance{" "}
               <span className="text-lime-400">Football</span> &{" "}
               <span className="text-lime-400">Cricket</span> action.
             </motion.p>
@@ -1000,7 +1043,7 @@ export default function Home() {
           </span>
           <p className="text-[11px] sm:text-xs font-mono uppercase tracking-wide text-neutral-300">
             ⚡ Turf Rate: <span className="text-neutral-500 line-through mr-1 font-medium">₹{pricing.full_regular}</span> <span className="text-lime-400 font-bold">₹{pricing.full_hour} / Hr</span>
-           </p>
+          </p>
         </motion.div>
       </motion.header>
 
@@ -1021,7 +1064,7 @@ export default function Home() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-8">
           {[
-             {
+            {
               tag: "01 // TRACK FIELD",
               title: "Football Arena",
               desc: "From fast-paced 7-A-side tactical clashes to open-field training drills.",
@@ -1040,7 +1083,7 @@ export default function Home() {
               className="border border-neutral-900 bg-neutral-900/20 p-6 sm:p-8 flex flex-col justify-between group transition-colors min-h-[180px] sm:min-h-[220px]"
             >
               <div>
-                 <span className="text-[11px] font-mono text-neutral-600 block mb-3 sm:mb-4">
+                <span className="text-[11px] font-mono text-neutral-600 block mb-3 sm:mb-4">
                   {card.tag}
                 </span>
                 <h3 className="text-xl sm:text-2xl font-bold uppercase tracking-tight text-white group-hover:text-lime-400 transition-colors">
@@ -1075,16 +1118,16 @@ export default function Home() {
             "20260715_190724.jpg",
             "IMG-20260608-WA0005.jpg",
             "IMG-20260608-WA0007.jpg",
-            "arena-1.jpg", 
-            "arena-2.jpg"  
+            "arena-1.jpg",
+            "arena-2.jpg"
           ].map((imgSrc, idx) => (
             <motion.div key={imgSrc} variants={fadeUp} className={`relative h-40 sm:h-48 rounded-md overflow-hidden border border-neutral-800 bg-neutral-900/50 ${idx === 6 ? "col-span-2 sm:col-span-1 lg:col-span-2" : ""}`}>
-              <Image 
-                src={`/photos/${imgSrc}`} 
-                alt={`Arena View ${idx + 1}`} 
-                fill 
+              <Image
+                src={`/photos/${imgSrc}`}
+                alt={`Arena View ${idx + 1}`}
+                fill
                 sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
-                className="object-cover hover:scale-105 transition-transform duration-500" 
+                className="object-cover hover:scale-105 transition-transform duration-500"
               />
             </motion.div>
           ))}
@@ -1093,7 +1136,7 @@ export default function Home() {
 
       {/* Booking Engine */}
       <section
-         id="booking-engine-section"
+        id="booking-engine-section"
         className="max-w-7xl mx-auto px-4 py-12 sm:px-6 sm:py-20 relative z-10 scroll-mt-6"
       >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
@@ -1109,13 +1152,13 @@ export default function Home() {
             <motion.div variants={fadeUp} className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div>
                 <span className="text-[11px] font-mono uppercase tracking-widest text-neutral-500 block mb-2">
-                 03 — Reservation
+                  03 — Reservation
                 </span>
                 <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-tight text-white">
                   Select and Secure Pitch
                 </h2>
               </div>
-              
+
               {weather && (
                 <div className="bg-neutral-900/40 border border-neutral-800 px-4 py-2.5 inline-flex items-center gap-3">
                   <span className="text-xl">🌤️</span>
@@ -1220,7 +1263,7 @@ export default function Home() {
                       </span>
                     )}
                   </label>
-                  
+
                   <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 bg-neutral-900/40 p-3 sm:p-4 border border-neutral-800">
                     <div className="relative w-full sm:w-2/3 h-32 sm:h-40 bg-[#0d2a13] border-2 border-neutral-700 rounded-sm overflow-hidden flex shadow-inner group">
                       <div className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-40 group-hover:opacity-70 transition-opacity duration-300 z-10">
@@ -1234,16 +1277,16 @@ export default function Home() {
                       <div className="absolute inset-0 z-20 pointer-events-none flex">
                         {bookingType === "Half Court" ? (
                           <>
-                            <motion.div 
-                              initial={{ opacity: 0 }} animate={{ opacity: 1 }} 
+                            <motion.div
+                              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                               className="w-1/2 h-full bg-lime-400/30 flex items-center justify-center border-r-2 border-lime-400 border-dashed backdrop-blur-[1px]"
                             >
                               <span className="text-lime-400 text-[10px] sm:text-xs font-black tracking-widest font-mono bg-black/80 px-2.5 py-1.5 shadow-lg border border-lime-400/30 uppercase">
                                 5v5 Half
                               </span>
                             </motion.div>
-                            <motion.div 
-                              initial={{ opacity: 0 }} animate={{ opacity: 1 }} 
+                            <motion.div
+                              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                               className="w-1/2 h-full bg-black/70 flex items-center justify-center"
                             >
                               <span className="text-neutral-500 text-[9px] font-bold tracking-widest font-mono uppercase bg-black/60 px-2 py-0.5 border border-neutral-800">
@@ -1253,8 +1296,8 @@ export default function Home() {
                           </>
                         ) : bookingType === "Full Court" ? (
                           <>
-                            <motion.div 
-                              initial={{ opacity: 0 }} animate={{ opacity: 1 }} 
+                            <motion.div
+                              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                               className="w-full h-full bg-lime-400/20 flex items-center justify-center backdrop-blur-[1px]"
                             >
                               <span className="text-lime-400 text-xs sm:text-sm font-black tracking-widest font-mono bg-black/80 px-4 py-2 shadow-[0_0_20px_rgba(163,230,53,0.3)] border border-lime-400/50 uppercase">
@@ -1263,7 +1306,7 @@ export default function Home() {
                             </motion.div>
                           </>
                         ) : (
-                          <motion.div 
+                          <motion.div
                             initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                             className="w-full h-full bg-lime-400/10 flex items-center justify-center backdrop-blur-[2px]"
                           >
@@ -1282,23 +1325,23 @@ export default function Home() {
                         whileTap={{ scale: 0.96 }}
                         onClick={() => setBookingType("Half Court")}
                         className={`flex-1 flex flex-col items-center justify-center py-3 px-3 transition-all border-2 ${
-                          bookingType === "Half Court" 
-                            ? "bg-lime-400 text-black border-lime-400 border-solid shadow-[0_0_20px_rgba(163,230,53,0.4)]" 
+                          bookingType === "Half Court"
+                            ? "bg-lime-400 text-black border-lime-400 border-solid shadow-[0_0_20px_rgba(163,230,53,0.4)]"
                             : "bg-neutral-900/80 text-white border-neutral-500 border-dashed hover:border-lime-400 hover:bg-lime-400/5 hover:text-lime-400"
                         }`}
                       >
                         <span className="text-[10px] uppercase tracking-widest mb-0.5 font-bold opacity-90">5v5 Mode</span>
                         <span className="font-mono font-black text-sm uppercase tracking-wider">Half Court</span>
                       </motion.button>
-                      
+
                       <motion.button
                         type="button"
                         whileHover={{ scale: 1.02 }}
                         whileTap={{ scale: 0.96 }}
                         onClick={() => setBookingType("Full Court")}
                         className={`flex-1 flex flex-col items-center justify-center py-3 px-3 transition-all border-2 ${
-                          bookingType === "Full Court" 
-                            ? "bg-lime-400 text-black border-lime-400 border-solid shadow-[0_0_20px_rgba(163,230,53,0.4)]" 
+                          bookingType === "Full Court"
+                            ? "bg-lime-400 text-black border-lime-400 border-solid shadow-[0_0_20px_rgba(163,230,53,0.4)]"
                             : "bg-neutral-900/80 text-white border-neutral-500 border-dashed hover:border-lime-400 hover:bg-lime-400/5 hover:text-lime-400"
                         }`}
                       >
@@ -1332,15 +1375,15 @@ export default function Home() {
                 <label className="text-xs font-mono uppercase text-neutral-400">Session Length</label>
                 <div className="relative">
                   <select
-                    disabled={!bookingDate || !bookingType} 
+                    disabled={!bookingDate || !bookingType}
                     value={duration}
                     onChange={(e) => setDuration(e.target.value)}
                     className={`w-full p-4 bg-neutral-900 text-white border outline-none rounded-none appearance-none text-base md:text-sm transition-all ${
-                         !bookingDate || !bookingType ?
+                      !bookingDate || !bookingType ?
                         "border-neutral-800/50 opacity-40 cursor-not-allowed text-neutral-500" : "border-neutral-800 focus:border-lime-400"
                     }`}
                   >
-                    <option value="" disabled hidden>-- Select Session Length --</option> 
+                    <option value="" disabled hidden>-- Select Session Length --</option>
                     <option value="60">60 Minutes (1 Hour) {bookingType ? `(₹${sessionPrice(60)})` : ""}</option>
                     <option value="90">90 Minutes (1.5 Hours) {bookingType ? `(₹${sessionPrice(90)})` : ""}</option>
                     <option value="120">120 Minutes (2 Hours) {bookingType ? `(₹${sessionPrice(120)})` : ""}</option>
@@ -1386,10 +1429,10 @@ export default function Home() {
                       initial="hidden"
                       animate="show"
                       className={`grid gap-2 p-3 sm:p-4 bg-neutral-900/30 border border-neutral-800 max-h-[320px] overflow-y-auto scrollbar-thin scrollbar-thumb-neutral-700 transition-all ${
-                        !bookingDate || !duration || !bookingType 
-                          ? "opacity-40 pointer-events-none select-none grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8" 
-                          : (bookingDate && duration && bookingType && !allSlots.some(s => isSlotAvailable(s) || isHalfOnlySlot(s)) 
-                              ? "grid-cols-1" 
+                        !bookingDate || !duration || !bookingType
+                          ? "opacity-40 pointer-events-none select-none grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8"
+                          : (bookingDate && duration && bookingType && !allSlots.some(s => isSlotAvailable(s) || isHalfOnlySlot(s))
+                              ? "grid-cols-1"
                               : "grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8")
                       }`}
                     >
@@ -1431,7 +1474,7 @@ export default function Home() {
                               whileHover={available && !selected ? { scale: 1.06 } : {}}
                               whileTap={available ? { scale: 0.94 } : {}}
                               type="button"
-                              disabled={(!available && !halfOnly) || !bookingDate || !duration || !bookingType} 
+                              disabled={(!available && !halfOnly) || !bookingDate || !duration || !bookingType}
                               onClick={() => {
                                 if (halfOnly) {
                                   // Ask before switching from Full Court to Half Court
@@ -1458,14 +1501,14 @@ export default function Home() {
                                   className="absolute inset-0 bg-red-600 -z-0 shadow-[0_0_18px_rgba(220,38,38,0.55)]"
                                   transition={{ type: "spring", stiffness: 350, damping: 30 }}
                                 />
-                               )}
+                              )}
                               <span className={`relative z-10 ${showBooked ? 'line-through opacity-40' : ''}`}>{slot}</span>
                               {selected && duration && (
                                 <span className="relative z-10 text-[10px] font-black text-white leading-tight text-center whitespace-nowrap">
                                   to {getSessionEnd(slot, duration)}
                                 </span>
                               )}
-                              
+
                               {halfOnly && (
                                 <span className="relative z-10 text-[8px] text-amber-400 font-black tracking-widest bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 rounded-sm leading-none text-center">ONLY HALF</span>
                               )}
@@ -1532,7 +1575,7 @@ export default function Home() {
           >
             <div className="relative bg-[#0a0a0a] border border-neutral-800 flex flex-col shadow-2xl overflow-hidden">
               <div className="h-2 w-full bg-gradient-to-r from-lime-500 to-emerald-400" />
-              
+
               <div className="p-5 sm:p-6 pb-4 flex justify-between items-start">
                 <div>
                   <motion.div
@@ -1549,7 +1592,7 @@ export default function Home() {
                     </span>
                   </motion.div>
                   <h3 className="text-xl font-black uppercase text-white tracking-tight">SMES Turf Arena</h3>
-                 </div>
+                </div>
                 <div className="w-10 h-10 sm:w-12 sm:h-12 bg-neutral-900 border border-neutral-800 flex items-center justify-center rotate-3 shrink-0 shadow-[0_0_15px_rgba(163,230,53,0.15)]">
                   <span className="text-lime-400 text-xl sm:text-2xl font-black">{sport === "Cricket" ? "🏏" : "⚽"}</span>
                 </div>
@@ -1557,7 +1600,7 @@ export default function Home() {
 
               <div className="px-5 sm:px-6 py-4 grid grid-cols-2 gap-y-5 gap-x-4 bg-neutral-900/30">
                 <div className="col-span-2 sm:col-span-1">
-                   <span className="text-[9px] text-neutral-500 font-mono uppercase block mb-1">Pass Holder</span>
+                  <span className="text-[9px] text-neutral-500 font-mono uppercase block mb-1">Pass Holder</span>
                   <span className="text-xs sm:text-sm font-bold text-lime-400 uppercase tracking-wider truncate block">
                     {name || "GUEST"}
                   </span>
@@ -1576,7 +1619,7 @@ export default function Home() {
                   <span className="text-[9px] text-neutral-500 font-mono uppercase block mb-1">Scale</span>
                   <span className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider">{bookingType || "TBD"}</span>
                 </div>
-                 <div>
+                <div>
                   <span className="text-[9px] text-neutral-500 font-mono uppercase block mb-1">Date</span>
                   <span className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider">
                     {bookingDate ? new Date(bookingDate).toLocaleDateString("en-GB") : "TBD"}
@@ -1596,18 +1639,18 @@ export default function Home() {
 
               {/* Perforated Line */}
               <div className="relative w-full h-8 flex items-center justify-center my-1">
-                 <div className="absolute left-[-16px] w-8 h-8 bg-neutral-950 rounded-full border border-neutral-800 z-10" />
-                <div className="absolute left-[-20px] w-10 h-10 bg-neutral-950 z-20" /> 
+                <div className="absolute left-[-16px] w-8 h-8 bg-neutral-950 rounded-full border border-neutral-800 z-10" />
+                <div className="absolute left-[-20px] w-10 h-10 bg-neutral-950 z-20" />
                 <div className="absolute left-[-16px] w-8 h-8 rounded-full border-r border-neutral-800 z-30" />
                 <div className="w-full border-t-2 border-dashed border-neutral-800 relative z-0 mx-4" />
                 <div className="absolute right-[-16px] w-8 h-8 bg-neutral-950 rounded-full border border-neutral-800 z-10" />
-                <div className="absolute right-[-20px] w-10 h-10 bg-neutral-950 z-20" /> 
+                <div className="absolute right-[-20px] w-10 h-10 bg-neutral-950 z-20" />
                 <div className="absolute right-[-16px] w-8 h-8 rounded-full border-l border-neutral-800 z-30" />
               </div>
 
               {/* Pricing Breakdown */}
               <div className="px-5 sm:px-6 py-2 space-y-4">
-                
+
                 {/* 🏆 VIP Status Badge with ₹ Progress Bar */}
                 {isRegularVIP && (
                   <div className="flex items-start gap-3 p-3 bg-fuchsia-500/10 border border-fuchsia-500/30 rounded-sm">
@@ -1616,15 +1659,19 @@ export default function Home() {
                       <span className="text-[10px] font-mono font-black text-fuchsia-400 uppercase tracking-widest block">Verified VIP Member</span>
                       <div className="flex justify-between items-end mt-2">
                         <span className="text-[9px] font-mono text-fuchsia-500 block">Reward Progress:</span>
-                        <span className="text-[10px] font-mono text-fuchsia-400 font-bold block">₹{pastSpend % 11000} / ₹11,000</span>
+                        <span className="text-[10px] font-mono text-fuchsia-400 font-bold block">₹{pastSpend % LOYALTY_STEP} / ₹11,000</span>
                       </div>
                       <div className="w-full h-1.5 bg-fuchsia-950/50 mt-1.5 rounded-full overflow-hidden border border-fuchsia-900/50">
-                        <motion.div 
+                        <motion.div
                           initial={{ width: 0 }}
-                          animate={{ width: `${((pastSpend % 11000) / 11000) * 100}%` }}
+                          animate={{ width: `${((pastSpend % LOYALTY_STEP) / LOYALTY_STEP) * 100}%` }}
                           transition={{ duration: 1, ease: easeOut }}
-                          className="h-full bg-fuchsia-500" 
+                          className="h-full bg-fuchsia-500"
                         />
+                      </div>
+                      <div className="flex justify-between mt-2 text-[9px] font-mono text-fuchsia-500">
+                        <span>Total spend: ₹{pastSpend}</span>
+                        <span>Rewards: {rewardsEarned} earned · {rewardsUsed} used</span>
                       </div>
                     </div>
                   </div>
@@ -1646,7 +1693,7 @@ export default function Home() {
 
                 {/* 🏷️ Special Percentage Offer Badge */}
                 {isSpecialOfferValid && specialOffer && (
-                  <motion.div 
+                  <motion.div
                     initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}
                     className="flex justify-between items-center p-3 bg-emerald-500/10 border border-emerald-500/30"
                   >
@@ -1666,7 +1713,7 @@ export default function Home() {
 
                 {/* 🏆 Loyalty Discount Milestone Badge */}
                 {isLoyaltyDiscount && (
-                  <motion.div 
+                  <motion.div
                     initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}
                     className="flex justify-between items-center p-3 bg-fuchsia-500/10 border border-fuchsia-500/30"
                   >
@@ -1674,8 +1721,15 @@ export default function Home() {
                       <span className="text-[10px] font-mono font-black text-fuchsia-400 uppercase tracking-widest block">🎉 Loyalty Reward Applied</span>
                       <span className="text-[9px] font-mono text-fuchsia-500 mt-0.5 block">₹11,000 Spend Milestone Unlocked!</span>
                     </div>
-                    <span className="text-xl font-black text-fuchsia-400 leading-none">-₹1000</span>
+                    <span className="text-xl font-black text-fuchsia-400 leading-none">-₹{loyaltyDiscountAmount}</span>
                   </motion.div>
+                )}
+
+                {/* Reward is earned but a special offer is taking priority */}
+                {isRegularVIP && isDiscountAvailable && isSpecialOfferValid && (
+                  <p className="text-[9px] font-mono text-fuchsia-500 leading-relaxed">
+                    You have a ₹1000 loyalty reward waiting. It can&apos;t be combined with the special offer, so it stays saved for your next booking.
+                  </p>
                 )}
 
                 {/* Final Target Total */}
@@ -1721,13 +1775,13 @@ export default function Home() {
                     const dynamicHeight = 20 + (((i * 41) + (charSum * 17)) % 80);
 
                     return (
-                      <motion.div 
-                        key={i} 
-                        className="bg-white rounded-t-sm" 
+                      <motion.div
+                        key={i}
+                        className="bg-white rounded-t-sm"
                         initial={false}
                         animate={{ height: `${dynamicHeight}%` }}
                         transition={{ type: "spring", stiffness: 400, damping: 25 }}
-                        style={{ width: `${deterministicWidth}px` }} 
+                        style={{ width: `${deterministicWidth}px` }}
                       />
                     );
                   })}
@@ -1752,12 +1806,12 @@ export default function Home() {
                   : "bg-lime-400 hover:bg-lime-300 text-black border border-lime-400 shadow-lime-400/20"
               }`}
             >
-              {!name || !email || phone.length !== 10 
-                ? "Enter Phone Number to Begin" 
+              {!name || !email || phone.length !== 10
+                ? "Enter Phone Number to Begin"
                 : !sport || !bookingType
                 ? "Select Sport & Scale"
-                : !startTime 
-                ? "Select Kickoff Time" 
+                : !startTime
+                ? "Select Kickoff Time"
                 : "⚡ Confirm Match Slot"}
             </motion.button>
           </motion.div>
@@ -1834,8 +1888,8 @@ export default function Home() {
       <AnimatePresence>
         {showConfirmModal && (
           <motion.div
-            initial={{ opacity: 0 }} 
-            animate={{ opacity: 1 }} 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-[99999]"
             onClick={() => setShowConfirmModal(false)}
@@ -1847,63 +1901,70 @@ export default function Home() {
               onClick={(e) => e.stopPropagation()}
               className="bg-neutral-900 border border-neutral-800 p-6 sm:p-8 w-full max-w-md shadow-2xl space-y-6 relative overflow-hidden"
             >
-               <div className="border-b border-neutral-800 pb-4">
-                  <h3 className="text-xl font-black uppercase text-white tracking-tight">Are you confirm?</h3>
-                  <p className="text-neutral-400 text-xs font-mono uppercase mt-1">Please verify your Arena Pass details</p>
-               </div>
+              <div className="border-b border-neutral-800 pb-4">
+                <h3 className="text-xl font-black uppercase text-white tracking-tight">Are you confirm?</h3>
+                <p className="text-neutral-400 text-xs font-mono uppercase mt-1">Please verify your Arena Pass details</p>
+              </div>
 
-               <div className="grid grid-cols-2 gap-4 bg-black/50 p-4 border border-neutral-800/50">
-                  <div>
-                     <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Sport & Scale</span>
-                     <span className="text-sm font-bold text-white uppercase tracking-wider">{sport} <span className="text-lime-400">({bookingType})</span></span>
-                  </div>
-                  <div>
-                     <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Date</span>
-                     <span className="text-sm font-bold text-white uppercase tracking-wider">{new Date(bookingDate).toLocaleDateString("en-GB")}</span>
-                  </div>
-                  <div>
-                     <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Kick-off</span>
-                     <span className="text-sm font-bold text-lime-400 uppercase tracking-wider">{getSessionRange(startTime, duration)}</span>
-                  </div>
-                  <div>
-                     <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Timeframe</span>
-                     <span className="text-sm font-bold text-lime-400 uppercase tracking-wider">{formatDurationLabel(duration)}</span>
-                  </div>
-               </div>
+              <div className="grid grid-cols-2 gap-4 bg-black/50 p-4 border border-neutral-800/50">
+                <div>
+                  <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Sport & Scale</span>
+                  <span className="text-sm font-bold text-white uppercase tracking-wider">{sport} <span className="text-lime-400">({bookingType})</span></span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Date</span>
+                  <span className="text-sm font-bold text-white uppercase tracking-wider">{new Date(bookingDate).toLocaleDateString("en-GB")}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Kick-off</span>
+                  <span className="text-sm font-bold text-lime-400 uppercase tracking-wider">{getSessionRange(startTime, duration)}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-500 font-mono uppercase block mb-1">Timeframe</span>
+                  <span className="text-sm font-bold text-lime-400 uppercase tracking-wider">{formatDurationLabel(duration)}</span>
+                </div>
+              </div>
 
-               <div className="space-y-3">
-                  <div className="flex justify-between items-center text-neutral-400 px-1">
-                     <span className="text-xs font-mono uppercase">Gross Value</span>
-                     <span className="font-bold font-mono">₹{totalAmount}</span>
-                  </div>
-                  
-                  <div className="bg-lime-400/10 border border-lime-400/30 p-4 flex justify-between items-center relative overflow-hidden">
-                     <div className="absolute top-0 left-0 w-1 h-full bg-lime-400"></div>
-                     <div>
-                       <span className="text-[11px] font-mono font-bold text-lime-400 uppercase tracking-widest block">Advance Payable Now</span>
-                       <span className="text-[9px] font-mono text-neutral-400 mt-1 block">{advanceAmount > 0 ? "Includes ₹5 Convenience Fee" : "Fully Covered"}</span>
-                     </div>
-                     <span className="text-2xl font-black text-white">₹{advanceWithFee}</span>
-                  </div>
-               </div>
+              <div className="space-y-3">
+                <div className="flex justify-between items-center text-neutral-400 px-1">
+                  <span className="text-xs font-mono uppercase">Gross Value</span>
+                  <span className="font-bold font-mono">₹{totalAmount}</span>
+                </div>
 
-               <div className="flex gap-3 pt-2">
-                  <button 
-                    onClick={() => setShowConfirmModal(false)}
-                    className="flex-1 bg-transparent border border-neutral-700 hover:bg-neutral-800 text-white font-mono text-xs uppercase tracking-wider py-3.5 transition-colors"
-                  >
-                     Edit Details
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowConfirmModal(false);
-                      openRazorpay();
-                    }}
-                    className="flex-1 bg-lime-400 hover:bg-lime-300 text-black font-black font-mono text-xs uppercase tracking-wider py-3.5 shadow-[0_0_15px_rgba(163,230,53,0.3)] transition-colors flex items-center justify-center gap-2"
-                  >
-                     Proceed To Pay
-                  </button>
-               </div>
+                {loyaltyDiscountAmount > 0 && (
+                  <div className="flex justify-between items-center text-fuchsia-400 px-1">
+                    <span className="text-xs font-mono uppercase">Loyalty Reward</span>
+                    <span className="font-bold font-mono">-₹{loyaltyDiscountAmount} (already applied)</span>
+                  </div>
+                )}
+
+                <div className="bg-lime-400/10 border border-lime-400/30 p-4 flex justify-between items-center relative overflow-hidden">
+                  <div className="absolute top-0 left-0 w-1 h-full bg-lime-400"></div>
+                  <div>
+                    <span className="text-[11px] font-mono font-bold text-lime-400 uppercase tracking-widest block">Advance Payable Now</span>
+                    <span className="text-[9px] font-mono text-neutral-400 mt-1 block">{advanceAmount > 0 ? "Includes ₹5 Convenience Fee" : "Fully Covered"}</span>
+                  </div>
+                  <span className="text-2xl font-black text-white">₹{advanceWithFee}</span>
+                </div>
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={() => setShowConfirmModal(false)}
+                  className="flex-1 bg-transparent border border-neutral-700 hover:bg-neutral-800 text-white font-mono text-xs uppercase tracking-wider py-3.5 transition-colors"
+                >
+                  Edit Details
+                </button>
+                <button
+                  onClick={() => {
+                    setShowConfirmModal(false);
+                    openRazorpay();
+                  }}
+                  className="flex-1 bg-lime-400 hover:bg-lime-300 text-black font-black font-mono text-xs uppercase tracking-wider py-3.5 shadow-[0_0_15px_rgba(163,230,53,0.3)] transition-colors flex items-center justify-center gap-2"
+                >
+                  Proceed To Pay
+                </button>
+              </div>
             </motion.div>
           </motion.div>
         )}
@@ -1923,11 +1984,11 @@ export default function Home() {
               <div className="absolute inset-3 border-r-2 border-b-2 border-emerald-400 rounded-full animate-[spin_1.5s_reverse_infinite]" />
               <span className="text-3xl animate-pulse">{sport === "Cricket" ? "🏏" : "⚽"}</span>
             </div>
-            
+
             <h2 className="text-lime-400 font-mono font-black uppercase tracking-[0.2em] mb-3 text-center px-4 text-sm sm:text-base drop-shadow-[0_0_10px_rgba(163,230,53,0.5)]">
               Connecting to Secure Gateway
             </h2>
-            
+
             <div className="flex items-center gap-2">
               <span className="relative flex h-2 w-2">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
@@ -2008,11 +2069,11 @@ export default function Home() {
               <div className="absolute inset-3 border-r-2 border-b-2 border-white rounded-full animate-[spin_1.2s_reverse_infinite]" />
               <span className="text-3xl animate-pulse">🔒</span>
             </div>
-            
+
             <h2 className="text-lime-400 font-mono font-black uppercase tracking-[0.2em] mb-3 text-center px-4 text-sm sm:text-base drop-shadow-[0_0_10px_rgba(163,230,53,0.5)]">
               Securing Your Slot
             </h2>
-            
+
             <div className="flex items-center gap-2">
               <span className="relative flex h-2 w-2">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-lime-400 opacity-75"></span>
@@ -2046,9 +2107,9 @@ export default function Home() {
               <div className="absolute top-[-50px] left-1/2 -translate-x-1/2 w-[200px] h-[100px] bg-lime-500/20 blur-[60px] rounded-full pointer-events-none" />
 
               <div className="flex flex-col items-center text-center space-y-4 relative z-10">
-                <motion.div 
-                  initial={{ scale: 0 }} 
-                  animate={{ scale: 1, rotate: 360 }} 
+                <motion.div
+                  initial={{ scale: 0 }}
+                  animate={{ scale: 1, rotate: 360 }}
                   transition={{ type: "spring", delay: 0.2 }}
                   className="w-16 h-16 bg-lime-400/10 border-2 border-lime-400 rounded-full flex items-center justify-center shadow-[0_0_30px_rgba(163,230,53,0.3)] mb-1"
                 >
@@ -2068,7 +2129,7 @@ export default function Home() {
                   className="w-full bg-[#0a0a0a] border border-neutral-800 p-5 text-left space-y-3 relative overflow-hidden shadow-xl"
                 >
                   <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-lime-400 to-emerald-500" />
-                  
+
                   <div className="flex justify-between items-start border-b border-neutral-800 pb-3">
                     <div>
                       <span className="text-[9px] font-mono text-lime-400 uppercase font-bold tracking-widest block">Official Arena Pass</span>
