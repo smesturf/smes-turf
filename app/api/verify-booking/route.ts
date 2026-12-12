@@ -155,7 +155,7 @@ export async function POST(req: Request) {
     if (!specialApplies && vipData && vipData.length > 0) {
       const { data: pastBookings, error: pastError } = await supabase
         .from("bookings")
-        .select("duration_minutes, booking_type, total_amount, loyalty_discount")
+        .select("duration_minutes, booking_type, total_amount, loyalty_discount, booking_status")
         .ilike("email", cleanEmail)
         .eq("phone", bookingDetails.phone)
         .gte("booking_date", LOYALTY_START_DATE);
@@ -168,6 +168,9 @@ export async function POST(req: Request) {
         let loyaltyGivenTotal = 0; // ₹ of loyalty discount already given
 
         (pastBookings || []).forEach((b: any) => {
+          // Cancelled bookings don't count toward spend, and their reward is given back
+          if (String(b.booking_status || "").toLowerCase().includes("cancel")) return;
+
           const m = b.duration_minutes || 60;
           const isHalf = b.booking_type === "Half Court";
           let pastBase = Math.round((m / 60) * (isHalf ? rates.half_hour : rates.full_hour));

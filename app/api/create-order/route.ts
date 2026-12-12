@@ -10,15 +10,21 @@ const supabase = createClient(
 );
 
 const razorpay = new Razorpay({
-  key_id: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID!, 
+  key_id: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID!,
   key_secret: process.env.RAZORPAY_KEY_SECRET!,
 });
 
+// Loyalty rules (keep in sync with the booking page and /api/verify-booking)
+const LOYALTY_START_DATE = "2026-09-21";
+const LOYALTY_STEP = 11000;
+const LOYALTY_REWARD = 1000;
+
 export async function POST(req: Request) {
   try {
-    const { 
-      bookingDate, startTime, duration, bookingType, amount, 
-      totalAmount, name, phone, email, sport 
+    const {
+      bookingDate, startTime, duration, bookingType, amount,
+      totalAmount, name, phone, email, sport
+      // (the page also sends loyaltyDiscount, but we never trust it: eligibility is rebuilt below)
     } = await req.json();
 
     // ---------------------------------------------------------------
@@ -28,6 +34,8 @@ export async function POST(req: Request) {
     if (![60, 90, 120, 150, 180].includes(mins) || !["Full Court", "Half Court"].includes(bookingType)) {
       return NextResponse.json({ error: "Invalid booking details. Please refresh and try again." }, { status: 400 });
     }
+
+    const cleanEmail = String(email || "").trim().toLowerCase();
 
     // Live hourly rates set by admin (falls back to the original rates)
     let rates = { full_hour: 2200, half_hour: 1100 };
@@ -57,7 +65,7 @@ export async function POST(req: Request) {
       const { data: offerRows, error: offerError } = await supabase
         .from("customer_discounts")
         .select("discount_percent, start_date, end_date")
-        .ilike("email", String(email || "").trim().toLowerCase())
+        .ilike("email", cleanEmail)
         .eq("phone", phone)
         .order("created_at", { ascending: false })
         .limit(1);
@@ -71,9 +79,63 @@ export async function POST(req: Request) {
       offerCheckOk = false; // can't verify offers right now → skip the strict total check
     }
 
-    const expectedTotals = offerApplies
-      ? [Math.max(0, baseAmount - specialDiscount)]
-      : [baseAmount, Math.max(0, baseAmount - 1000)]; // 2nd value = loyalty ₹1000 discount
+    // 👑 Loyalty reward eligibility (only matters when no special offer applies)
+    let loyaltyCheckOk = true;
+    let loyaltyEligible = false;
+    if (offerCheckOk && !offerApplies) {
+      try {
+        const { data: vipRows, error: vipError } = await supabase
+          .from("regular_customers")
+          .select("id")
+          .ilike("email", cleanEmail)
+          .eq("phone", phone)
+          .limit(1);
+        if (vipError) throw vipError;
+
+        if (vipRows && vipRows.length > 0) {
+          const { data: pastRows, error: pastError } = await supabase
+            .from("bookings")
+            .select("duration_minutes, booking_type, total_amount, loyalty_discount, booking_status")
+            .ilike("email", cleanEmail)
+            .eq("phone", phone)
+            .gte("booking_date", LOYALTY_START_DATE);
+          if (pastError) throw pastError;
+
+          let totalSpend = 0;
+          let loyaltyGivenTotal = 0;
+          (pastRows || []).forEach((b: any) => {
+            // Cancelled bookings don't count toward spend, and their reward is given back
+            if (String(b.booking_status || "").toLowerCase().includes("cancel")) return;
+
+            const m = b.duration_minutes || 60;
+            const rate = b.booking_type === "Half Court" ? rates.half_hour : rates.full_hour;
+            let pastBase = Math.round((m / 60) * rate);
+            if (b.total_amount !== null && b.total_amount !== undefined && b.total_amount > pastBase) {
+              pastBase = b.total_amount;
+            }
+            totalSpend += pastBase;
+            loyaltyGivenTotal += Number(b.loyalty_discount || 0);
+          });
+
+          const earned = Math.floor(totalSpend / LOYALTY_STEP);
+          const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
+          loyaltyEligible = earned > used;
+        }
+      } catch {
+        loyaltyCheckOk = false; // can't verify loyalty right now → accept either total
+      }
+    }
+
+    const loyaltyTotal = Math.max(0, baseAmount - LOYALTY_REWARD);
+
+    let expectedTotals: number[];
+    if (offerApplies) {
+      expectedTotals = [Math.max(0, baseAmount - specialDiscount)];
+    } else if (!loyaltyCheckOk) {
+      expectedTotals = [baseAmount, loyaltyTotal];
+    } else {
+      expectedTotals = [loyaltyEligible ? loyaltyTotal : baseAmount];
+    }
 
     if (offerCheckOk && !expectedTotals.includes(Number(totalAmount))) {
       return NextResponse.json(
@@ -136,7 +198,7 @@ export async function POST(req: Request) {
     }
 
     const options = {
-      amount: amount * 100, 
+      amount: amount * 100,
       currency: "INR",
       receipt: `rcpt_${Date.now()}`,
       notes: {

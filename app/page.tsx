@@ -363,7 +363,7 @@ export default function Home() {
 
         const { data: bookingData, error: bookingError } = await supabase
           .from("bookings")
-          .select("duration_minutes, booking_type, total_amount, loyalty_discount")
+          .select("duration_minutes, booking_type, total_amount, loyalty_discount, booking_status")
           .ilike("email", cleanEmail)
           .eq("phone", phone)
           .gte("booking_date", LOYALTY_START_DATE);
@@ -381,6 +381,9 @@ export default function Home() {
         let loyaltyGivenTotal = 0;
 
         (bookingData || []).forEach((b: any) => {
+          // Cancelled bookings don't count toward spend, and their reward is given back
+          if (String(b.booking_status || "").toLowerCase().includes("cancel")) return;
+
           const mins = b.duration_minutes || 60;
           const isHalf = b.booking_type === "Half Court";
           let base = Math.round((mins / 60) * (isHalf ? pricing.half_hour : pricing.full_hour));
