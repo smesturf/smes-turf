@@ -118,7 +118,7 @@ export async function POST(req: Request) {
           });
 
           // Includes the booking being made now (same rule as the booking page)
-          const earned = Math.floor((totalSpend + baseAmount - 1) / LOYALTY_STEP);
+          const earned = Math.floor((totalSpend + baseAmount) / LOYALTY_STEP);
           const used = Math.floor(loyaltyGivenTotal / LOYALTY_REWARD);
           loyaltyEligible = earned > used;
         }

@@ -458,12 +458,9 @@ export default function Home() {
   }, [duration, bookingType, pricing]);
 
   // 🏆 Rewards earned INCLUDING the booking being made right now.
-  // A reward unlocks once total spend goes past each ₹11,000 mark, so the booking
-  // that crosses the mark gets the reward on that same booking.
-  const rewardsEarnedNow =
-    baseAmount > 0
-      ? Math.floor((pastSpend + baseAmount - 1) / LOYALTY_STEP)
-      : Math.floor(pastSpend / LOYALTY_STEP);
+  // A reward unlocks as soon as total spend REACHES each ₹11,000 mark, so the booking
+  // that reaches or crosses the mark gets the reward on that same booking.
+  const rewardsEarnedNow = Math.floor((pastSpend + baseAmount) / LOYALTY_STEP);
   const isDiscountAvailable = rewardsEarnedNow > rewardsUsed;
 
   // Price label for the session-length dropdown
