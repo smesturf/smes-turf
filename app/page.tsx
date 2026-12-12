@@ -1659,12 +1659,18 @@ export default function Home() {
                       <span className="text-[10px] font-mono font-black text-fuchsia-400 uppercase tracking-widest block">Verified VIP Member</span>
                       <div className="flex justify-between items-end mt-2">
                         <span className="text-[9px] font-mono text-fuchsia-500 block">Reward Progress:</span>
-                        <span className="text-[10px] font-mono text-fuchsia-400 font-bold block">₹{pastSpend % LOYALTY_STEP} / ₹11,000</span>
+                        <span className="text-[10px] font-mono text-fuchsia-400 font-bold block">
+                          {isDiscountAvailable ? "₹11,000 / ₹11,000 · UNLOCKED" : `₹${pastSpend % LOYALTY_STEP} / ₹11,000`}
+                        </span>
                       </div>
                       <div className="w-full h-1.5 bg-fuchsia-950/50 mt-1.5 rounded-full overflow-hidden border border-fuchsia-900/50">
                         <motion.div
                           initial={{ width: 0 }}
-                          animate={{ width: `${((pastSpend % LOYALTY_STEP) / LOYALTY_STEP) * 100}%` }}
+                          animate={{
+                            width: isDiscountAvailable
+                              ? "100%"
+                              : `${((pastSpend % LOYALTY_STEP) / LOYALTY_STEP) * 100}%`,
+                          }}
                           transition={{ duration: 1, ease: easeOut }}
                           className="h-full bg-fuchsia-500"
                         />
