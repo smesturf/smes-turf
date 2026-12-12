@@ -1680,6 +1680,11 @@ export default function Home() {
                           className="h-full bg-fuchsia-500"
                         />
                       </div>
+                      <p className="mt-2 text-[11px] font-mono font-bold text-fuchsia-300">
+                        {isDiscountAvailable
+                          ? `🎁 Reward unlocked · ₹${LOYALTY_REWARD.toLocaleString("en-IN")} off`
+                          : `Spend ₹${(LOYALTY_STEP - (pastSpend % LOYALTY_STEP)).toLocaleString("en-IN")} more to unlock ₹${LOYALTY_REWARD.toLocaleString("en-IN")} off`}
+                      </p>
                       <div className="flex justify-between mt-2 text-[9px] font-mono text-fuchsia-500">
                         <span>Total spend: ₹{pastSpend}</span>
                         <span>Rewards: {rewardsEarnedNow} earned · {rewardsUsed} used</span>
