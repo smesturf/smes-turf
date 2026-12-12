@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import Razorpay from "razorpay";
-import { createClient } from "@supabase/supabase-js";
 import { findCourtAvailability } from "../../lib/booking-rules";
 import {
   LOYALTY_START_DATE,
@@ -10,11 +9,7 @@ import {
   isRewardAvailable,
 } from "../../lib/loyalty";
 
-// Initialize Server Supabase
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabaseAdmin as supabase } from "../../lib/supabaseAdmin";
 
 const razorpay = new Razorpay({
   key_id: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID!,
@@ -198,6 +193,10 @@ export async function POST(req: Request) {
         startTime,
         duration: String(duration),
         totalAmount: String(totalAmount),
+        // ₹ of loyalty reward inside this total (so the webhook can record it as "used")
+        loyaltyDiscount: String(
+          !offerApplies && baseAmount > 0 && Number(totalAmount) === loyaltyTotal ? Math.min(LOYALTY_REWARD, baseAmount) : 0
+        ),
       },
     };
 

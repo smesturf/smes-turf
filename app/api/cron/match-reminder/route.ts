@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isCronAuthorized } from "../../../lib/serverAuth";
 import nodemailer from "nodemailer";
 
 // Use Service Key to safely bypass Row Level Security in background jobs
@@ -9,6 +10,10 @@ const supabaseAdmin = createClient(
 );
 
 export async function GET(request: Request) {
+  // 🔐 Only the scheduler (which sends CRON_SECRET) may run this; otherwise anyone could trigger emails
+  if (!isCronAuthorized(request)) {
+    return new NextResponse("Unauthorized", { status: 401 });
+  }
   try {
     // Get today's date in IST format
     const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });

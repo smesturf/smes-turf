@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
-import { createClient } from "@supabase/supabase-js";
 import nodemailer from "nodemailer";
 import { convert12to24, findCourtAvailability } from "../../lib/booking-rules";
 import {
@@ -11,10 +10,26 @@ import {
   isRewardAvailable,
 } from "../../lib/loyalty";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabaseAdmin as supabase } from "../../lib/supabaseAdmin";
+import { sendBookingWhatsApp } from "../../lib/whatsappBooking";
+import { refundPayment } from "../../lib/razorpayRefund";
+
+// The customer already paid when we get here. If the slot can no longer be given to them,
+// refund the payment automatically instead of leaving them charged with no booking.
+async function slotTakenResponse(paymentData: any, reason?: string | null) {
+  const paymentId = paymentData?.razorpay_payment_id;
+  const refund = paymentId ? await refundPayment(paymentId, "Slot no longer available") : { ok: false };
+  const why = reason || "This slot was just booked by someone else.";
+  return NextResponse.json(
+    {
+      error: refund.ok
+        ? `${why} Your payment has been refunded automatically (it can take 5-7 working days to show in your account).`
+        : `${why} We could not refund your payment automatically. Please contact us and we will refund it right away.`,
+      refunded: refund.ok,
+    },
+    { status: 409 }
+  );
+}
 
 export async function POST(req: Request) {
   try {
@@ -93,7 +108,7 @@ export async function POST(req: Request) {
     );
 
     if (!availability || !availability.isAvailable) {
-      return NextResponse.json({ error: availability?.error || "Court not available" }, { status: 409 });
+      return await slotTakenResponse(paymentData, availability?.error);
     }
 
     // ⚡ 5. BULLETPROOF SERVER-SIDE MATH (Overrides old cached tabs)
@@ -216,15 +231,22 @@ export async function POST(req: Request) {
 
     if (error) {
       console.error("Supabase Database Insert Error:", error);
+      // 23P01 = overlapping booking, 23505 = this payment was already saved.
+      if (error.code === "23P01" || error.code === "23505") {
+        const { data: dup } = await supabase
+          .from("bookings")
+          .select("*")
+          .or(`razorpay_order_id.eq.${paymentData.razorpay_order_id},razorpay_payment_id.eq.${paymentData.razorpay_payment_id}`)
+          .limit(1)
+          .maybeSingle();
+        if (dup) return NextResponse.json({ success: true, booking: dup }); // webhook saved it first
+        return await slotTakenResponse(paymentData, null);
+      }
       throw error;
     }
 
     // 7. SEND CONFIRMATION WHATSAPP & EMAIL
     try {
-      const host = req.headers.get("host");
-      const protocol = process.env.NODE_ENV === "development" ? "http" : "https";
-      const baseUrl = `${protocol}://${host}`;
-
       const [timeStr, ampm] = bookingDetails.startTime.split(" ");
       let [h, m] = timeStr.split(":").map(Number);
       if (ampm === "PM" && h !== 12) h += 12;
@@ -242,10 +264,7 @@ export async function POST(req: Request) {
       const safeName = sanitize(bookingDetails.name);
       const safeSport = sanitize(bookingDetails.sport);
 
-      const waResponse = await fetch(`${baseUrl}/api/whatsapp`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const waResponse = await sendBookingWhatsApp({
           customerPhone: bookingDetails.phone,
           customerName: safeName,
           email: bookingDetails.email,
@@ -259,10 +278,9 @@ export async function POST(req: Request) {
           totalAmount: fullTotal,
           advanceAmount: advancePaid,
           balanceAmount: balanceDue
-        }),
       });
 
-      if (!waResponse.ok) console.error("❌ WhatsApp API Rejected the Message");
+      if (waResponse.status >= 400) console.error(`❌ WhatsApp not sent for ${bookingReference}`, waResponse.body);
     } catch(waErr) {
       console.error("❌ Server WA Dispatch Failed", waErr);
     }

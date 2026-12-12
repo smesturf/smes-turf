@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../lib/supabase";
+import { authHeaders } from "../lib/authFetch";
 import BackLogoutGuard from "../components/BackLogoutGuard";
 import StudentApplications from "../components/StudentApplications";
 import { getCurrentStaff, requireStaff, logPayment, ROLE_LABEL, type StaffInfo } from "../lib/staff";
@@ -929,7 +930,7 @@ export default function SubAdminPage() {
 
       const response = await fetch("/api/whatsapp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authHeaders(),
         body: JSON.stringify({
           customerPhone: targetPhone,
           customerName: safeName,
@@ -1036,7 +1037,7 @@ export default function SubAdminPage() {
       const { data: sessionData } = await supabase.auth.getSession();
       const response = await fetch("/api/admin-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authHeaders(),
         body: JSON.stringify({
           action: "generate",
           accessToken: sessionData?.session?.access_token || null,
@@ -1068,7 +1069,7 @@ export default function SubAdminPage() {
     try {
       const response = await fetch("/api/admin-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authHeaders(),
         body: JSON.stringify({ action: "verify", otp: otpInput })
       });
       

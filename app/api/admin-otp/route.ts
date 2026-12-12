@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { randomInt } from 'crypto';
+import { getStaffUser } from '../../lib/serverAuth';
 import nodemailer from 'nodemailer';
 import { whatsappRecipients, staffIdFromEmail, staffNameFromId } from '../../lib/otpRecipients';
 
@@ -9,6 +11,24 @@ const supabase = createClient(
 );
 
 const OTP_TTL_MINUTES = 10;
+const GENERATE_COOLDOWN_SECONDS = 30; // minimum gap between two OTP requests
+const MAX_WRONG_ATTEMPTS = 5; // wrong guesses before live codes are destroyed
+
+// Every wrong guess counts against all live codes; after 5 they are deleted and a new one is needed.
+// (Best effort: needs the `attempts` column from the SQL file, otherwise it quietly does nothing.)
+async function registerWrongGuess() {
+  try {
+    const cutoff = new Date(Date.now() - OTP_TTL_MINUTES * 60 * 1000).toISOString();
+    const { data } = await supabase.from('admin_otps').select('id, attempts').gte('created_at', cutoff);
+    for (const row of data || []) {
+      const next = (row.attempts || 0) + 1;
+      if (next >= MAX_WRONG_ATTEMPTS) await supabase.from('admin_otps').delete().eq('id', row.id);
+      else await supabase.from('admin_otps').update({ attempts: next }).eq('id', row.id);
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 // One-time use + expires after 10 minutes
 async function consumeOtp(inputOtp: unknown): Promise<boolean> {
@@ -23,7 +43,10 @@ async function consumeOtp(inputOtp: unknown): Promise<boolean> {
     .order('created_at', { ascending: false })
     .limit(1);
 
-  if (error || !data || data.length === 0) return false;
+  if (error || !data || data.length === 0) {
+    await registerWrongGuess();
+    return false;
+  }
   await supabase.from('admin_otps').delete().eq('id', data[0].id);
   return true;
 }
@@ -178,11 +201,30 @@ function cleanAcademy(a: any) {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    
+
+    // 🔐 Every action needs a logged-in staff member (before this, anyone could call it)
+    const staffUser = await getStaffUser(req, body.accessToken);
+    if (!staffUser) {
+      return NextResponse.json({ success: false, message: 'Please log in again.' }, { status: 401 });
+    }
+
     // Action 1: Generate & Send OTP
     if (body.action === 'generate') {
 
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      // Slow-down: no new code within 30 seconds of the last one
+      const { data: lastOtp } = await supabase
+        .from('admin_otps')
+        .select('created_at')
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (lastOtp?.[0]?.created_at && Date.now() - new Date(lastOtp[0].created_at).getTime() < GENERATE_COOLDOWN_SECONDS * 1000) {
+        return NextResponse.json(
+          { success: false, message: `Please wait ${GENERATE_COOLDOWN_SECONDS} seconds before requesting another code.` },
+          { status: 429 }
+        );
+      }
+
+      const otpCode = String(randomInt(100000, 1000000)); // cryptographically secure
       const info = ACTION_INFO[String(body.actionType)] || {
         title: 'ADMIN ACTION',
         summary: 'A protected action was started from the Command Center.',

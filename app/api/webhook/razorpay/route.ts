@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
-import { createClient } from "@supabase/supabase-js";
 import nodemailer from "nodemailer";
 import { convert12to24, findCourtAvailability } from "../../../lib/booking-rules";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+import { supabaseAdmin as supabase } from "../../../lib/supabaseAdmin";
+import { sendBookingWhatsApp } from "../../../lib/whatsappBooking";
+import { refundPayment } from "../../../lib/razorpayRefund";
+import { safeEqual } from "../../../lib/serverAuth";
 
 export async function POST(req: Request) {
   try {
@@ -23,7 +22,7 @@ export async function POST(req: Request) {
 
     const expectedSignature = crypto.createHmac("sha256", secret).update(bodyText).digest("hex");
 
-    if (expectedSignature !== signature) {
+    if (!signature || !safeEqual(expectedSignature, signature)) {
       console.error("Webhook signature mismatch! Request blocked.");
       return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
     }
@@ -95,7 +94,10 @@ export async function POST(req: Request) {
       );
 
       if (!availability || !availability.isAvailable) {
-        return NextResponse.json({ error: "Court unavailable" }, { status: 409 });
+        // Paid but the slot is gone: refund automatically. Answer 200 so Razorpay stops retrying this event.
+        const refund = await refundPayment(payment_id, "Slot no longer available");
+        console.error(`Slot unavailable for paid order ${order_id}; refund ok=${refund.ok}`);
+        return NextResponse.json({ success: true, refunded: refund.ok, message: "Slot unavailable, payment refunded" });
       }
 
       // 4. Save to Database
@@ -121,6 +123,7 @@ export async function POST(req: Request) {
           start_time: convert12to24(notes.startTime),
           duration_minutes: Number(notes.duration),
           total_amount: fullTotal, 
+          loyalty_discount: Number(notes.loyaltyDiscount || 0), // so the reward counts as "used"
           advance_amount: advancePaid,              
           balance_amount: balanceDue,                       
           payment_method: "UPI",              
@@ -134,7 +137,21 @@ export async function POST(req: Request) {
         },
       ]).select();
 
-      if (insertError) throw insertError;
+      if (insertError) {
+        if (insertError.code === "23P01" || insertError.code === "23505") {
+          const { data: dup } = await supabase
+            .from("bookings")
+            .select("id")
+            .eq("razorpay_order_id", order_id)
+            .limit(1)
+            .maybeSingle();
+          if (dup) return NextResponse.json({ success: true, message: "Booking already handled" });
+          const refund = await refundPayment(payment_id, "Slot no longer available");
+          console.error(`Insert conflict for paid order ${order_id}; refund ok=${refund.ok}`);
+          return NextResponse.json({ success: true, refunded: refund.ok, message: "Slot unavailable, payment refunded" });
+        }
+        throw insertError;
+      }
 
       // 5. Send Background Email
       if (notes.email) {
@@ -175,8 +192,6 @@ export async function POST(req: Request) {
       }
 
       // 6. Trigger WhatsApp
-      const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || `https://${req.headers.get('host')}`;
-      
       // Calculate Exact End Time
       const [timeStr, ampm] = notes.startTime.split(" ");
       let [h, m] = timeStr.split(":").map(Number);
@@ -198,10 +213,7 @@ export async function POST(req: Request) {
       const safeName = sanitize(notes.name);
       const safeSport = sanitize(notes.sport);
 
-      await fetch(`${baseUrl}/api/whatsapp`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      await sendBookingWhatsApp({
           customerPhone: notes.phone,    
           customerName: safeName, 
           email: notes.email,                            
@@ -215,8 +227,7 @@ export async function POST(req: Request) {
           totalAmount: fullTotal,
           advanceAmount: advancePaid,
           balanceAmount: balanceDue
-        })
-      }).catch(console.error);
+      }).catch((e) => console.error(`WhatsApp not sent for ${bookingReference}`, e));
     }
 
     return NextResponse.json({ success: true });

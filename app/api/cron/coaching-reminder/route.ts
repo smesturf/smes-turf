@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isCronAuthorized } from "../../../lib/serverAuth";
 import nodemailer from "nodemailer";
 
 // Use Service Key to safely bypass Row Level Security in background jobs
@@ -11,8 +12,7 @@ const supabaseAdmin = createClient(
 export async function GET(request: Request) {
   try {
     // SECURITY: Ensure this is only triggered by Vercel's secure cron job infrastructure
-    const authHeader = request.headers.get('authorization');
-    if (process.env.CRON_SECRET && authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+    if (!isCronAuthorized(request)) {
       return new NextResponse('Unauthorized', { status: 401 });
     }
 

@@ -1,4 +1,5 @@
 import { NextResponse, NextRequest } from "next/server";
+import { isValidMetaSignature } from "../../lib/serverAuth";
 
 // ==========================================
 // 1. GET: Handles the Meta Handshake
@@ -19,7 +20,13 @@ export async function GET(req: NextRequest) {
 // ==========================================
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    // 🔐 Only accept messages really signed by Meta (needs META_APP_SECRET = your Meta app's "App Secret")
+    const rawBody = await req.text();
+    if (!isValidMetaSignature(rawBody, req.headers.get("x-hub-signature-256"))) {
+      console.error("Meta webhook: bad or missing signature (is META_APP_SECRET set?)");
+      return new NextResponse("Forbidden", { status: 403 });
+    }
+    const body = JSON.parse(rawBody);
 
     if (body.object && body.entry?.[0]?.changes?.[0]?.value?.messages?.[0]) {
       const message = body.entry[0].changes[0].value.messages[0];
