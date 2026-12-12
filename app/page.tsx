@@ -69,7 +69,6 @@ export default function Home() {
   const [pastSpend, setPastSpend] = useState(0);
   const [rewardsEarned, setRewardsEarned] = useState(0);
   const [rewardsUsed, setRewardsUsed] = useState(0);
-  const [isDiscountAvailable, setIsDiscountAvailable] = useState(false);
   const [isRegularVIP, setIsRegularVIP] = useState(false);
   const [isCheckingLoyalty, setIsCheckingLoyalty] = useState(false);
   const [specialOffer, setSpecialOffer] = useState<{
@@ -312,7 +311,6 @@ export default function Home() {
       setPastSpend(0);
       setRewardsEarned(0);
       setRewardsUsed(0);
-      setIsDiscountAvailable(false);
     };
 
     const checkLoyalty = async () => {
@@ -371,7 +369,6 @@ export default function Home() {
         if (cancelled) return;
         if (bookingError) {
           console.error("Loyalty bookings lookup failed:", bookingError);
-          setIsDiscountAvailable(false);
           return;
         }
 
@@ -403,7 +400,6 @@ export default function Home() {
         setPastSpend(totalSpend);
         setRewardsEarned(earned);
         setRewardsUsed(used);
-        setIsDiscountAvailable(earned > used);
       } catch (err) {
         if (!cancelled) {
           console.error("Loyalty check failed:", err);
@@ -460,6 +456,15 @@ export default function Home() {
       return { baseAmount: Math.round((mins / 60) * pricing.full_hour), regularAmount: Math.round((mins / 60) * pricing.full_regular) };
     }
   }, [duration, bookingType, pricing]);
+
+  // 🏆 Rewards earned INCLUDING the booking being made right now.
+  // A reward unlocks once total spend goes past each ₹11,000 mark, so the booking
+  // that crosses the mark gets the reward on that same booking.
+  const rewardsEarnedNow =
+    baseAmount > 0
+      ? Math.floor((pastSpend + baseAmount - 1) / LOYALTY_STEP)
+      : Math.floor(pastSpend / LOYALTY_STEP);
+  const isDiscountAvailable = rewardsEarnedNow > rewardsUsed;
 
   // Price label for the session-length dropdown
   const sessionPrice = (mins: number) =>
@@ -1680,7 +1685,7 @@ export default function Home() {
                       </div>
                       <div className="flex justify-between mt-2 text-[9px] font-mono text-fuchsia-500">
                         <span>Total spend: ₹{pastSpend}</span>
-                        <span>Rewards: {rewardsEarned} earned · {rewardsUsed} used</span>
+                        <span>Rewards: {rewardsEarnedNow} earned · {rewardsUsed} used</span>
                       </div>
                     </div>
                   </div>
