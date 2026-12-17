@@ -7,11 +7,8 @@ import Script from "next/script";
 import Image from "next/image";
 import { supabase } from "./lib/supabase";
 import {
-  LOYALTY_START_DATE,
   LOYALTY_STEP,
   LOYALTY_REWARD,
-  LOYALTY_BOOKING_COLUMNS,
-  summarizeLoyalty,
   rewardsEarnedFrom,
   rewardsUsedFrom,
   amountToNextReward,
@@ -335,59 +332,46 @@ export default function Home() {
 
       try {
         // 1. Check for Special Percentage Discount (Tournament Practice Offer)
-        const { data: offerData, error: offerError } = await supabase
-          .from("customer_discounts")
-          .select("discount_percent, start_date, end_date, reason")
-          .ilike("email", cleanEmail)
-          .eq("phone", phone)
-          .order("created_at", { ascending: false })
-          .limit(1);
+        // (read on the server so Row Level Security on customer_discounts can't hide it)
+        let foundOffer: any = null;
+        try {
+          const offerRes = await fetch("/api/check-offer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: cleanEmail, phone }),
+          });
+          if (offerRes.ok) foundOffer = (await offerRes.json()).offer;
+        } catch (offerError) {
+          console.error("Special offer lookup failed:", offerError);
+        }
 
         if (cancelled) return;
-        if (offerError) console.error("Special offer lookup failed:", offerError);
-        setSpecialOffer(offerData && offerData.length > 0 ? offerData[0] : null);
+        setSpecialOffer(foundOffer);
 
-        // 2. Check Regular VIP Loyalty (₹11,000 tracker)
-        const { data: vipData, error: vipError } = await supabase
-          .from("regular_customers")
-          .select("id")
-          .ilike("email", cleanEmail)
-          .eq("phone", phone)
-          .limit(1);
-
+        // 2. Check Regular VIP Loyalty (₹11,000 tracker), read on the server (bypasses RLS)
+        const loyaltyRes = await fetch("/api/check-loyalty", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: cleanEmail, phone }),
+        });
         if (cancelled) return;
-        if (vipError) {
-          console.error("VIP lookup failed (check Row Level Security):", vipError);
+        if (!loyaltyRes.ok) {
+          console.error("VIP lookup failed:", loyaltyRes.status);
           resetLoyalty();
           return;
         }
+        const loyalty = await loyaltyRes.json();
+        if (cancelled) return;
 
-        if (!vipData || vipData.length === 0) {
+        if (!loyalty.isRegularVIP) {
           resetLoyalty();
           return;
         }
 
         setIsRegularVIP(true);
-
-        const { data: bookingData, error: bookingError } = await supabase
-          .from("bookings")
-          .select(LOYALTY_BOOKING_COLUMNS)
-          .ilike("email", cleanEmail)
-          .eq("phone", phone)
-          .gte("booking_date", LOYALTY_START_DATE);
-
-        if (cancelled) return;
-        if (bookingError) {
-          console.error("Loyalty bookings lookup failed:", bookingError);
-          return;
-        }
-
-        // Total spend + rewards already used (see ./lib/loyalty)
-        const { totalSpend, loyaltyGivenTotal } = summarizeLoyalty(bookingData, pricing);
-
-        setPastSpend(totalSpend);
-        setRewardsEarned(rewardsEarnedFrom(totalSpend));
-        setRewardsUsed(rewardsUsedFrom(loyaltyGivenTotal));
+        setPastSpend(loyalty.totalSpend);
+        setRewardsEarned(rewardsEarnedFrom(loyalty.totalSpend));
+        setRewardsUsed(rewardsUsedFrom(loyalty.loyaltyGivenTotal));
       } catch (err) {
         if (!cancelled) {
           console.error("Loyalty check failed:", err);
