@@ -3,6 +3,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "../lib/supabase";
 import StudentApplications from "../components/StudentApplications";
+import { isDue, isPaused } from "../lib/staffShared";
+import { pauseStudentMonth, resumeStudentMonth } from "../lib/pause";
 import BackLogoutGuard from "../components/BackLogoutGuard";
 import { getCurrentStaff, ROLE_LABEL, type StaffInfo } from "../lib/staff";
 import { useRouter } from "next/navigation";
@@ -145,6 +147,7 @@ export default function CoachPage() {
   const [newStudentDOB, setNewStudentDOB] = useState("");
   const [newStudentEmail, setNewStudentEmail] = useState("");
   const [newStudentBatch, setNewStudentBatch] = useState<BatchTabType>("Morning Batch");
+  const [newStudentStartNext, setNewStudentStartNext] = useState(false); // joins now, pays from next month
 
   // UI state
   const [tab, setTab] = useState<TabType>("bookings");
@@ -342,7 +345,7 @@ export default function CoachPage() {
     const { error: pmError } = await supabase.from("student_payments").insert([{
       student_id: student.id,
       month_year: currentMonthYear,
-      status: "pending",
+      status: newStudentStartNext ? "not_enrolled" : "pending",
       amount_paid: 0,
       payment_method: null,
     }]);
@@ -352,7 +355,10 @@ export default function CoachPage() {
       return; 
     }
 
-    alert(`✅ ${newStudentName} Enrolled in ${newStudentBatch}!`);
+    alert(newStudentStartNext
+      ? `✅ ${newStudentName} Enrolled in ${newStudentBatch}. No fee this month — starts from ${monthLabelOf(shiftMonth(currentMonthYear, 1))}.`
+      : `✅ ${newStudentName} Enrolled in ${newStudentBatch}!`);
+    setNewStudentStartNext(false);
     setNewStudentName(""); 
     setNewStudentPhone(""); 
     setNewStudentDOB(""); 
@@ -406,7 +412,7 @@ export default function CoachPage() {
               const monthName = monthNames[parseInt(monthStr, 10) - 1];
               formattedMonth = `${monthName} ${yearStr}`;
             }
-            rRow[`Fee Status ${formattedMonth}`] = payment.status === "settled" ? "✅ SETTLED" : "❌ PENDING";
+            rRow[`Fee Status ${formattedMonth}`] = payment.status === "settled" ? "✅ SETTLED" : isPaused(payment) ? "⏸️ PAUSED" : payment.status === "not_enrolled" ? "-" : "❌ PENDING";
             rRow[`Amount Paid ${formattedMonth} (₹)`] = payment.status === "settled" ? Number(payment.amount_paid || 0) : 0;
             rRow[`Method ${formattedMonth}`] = payment.payment_method || "-";
             rRow[`Collected By ${formattedMonth}`] = payment.collected_by || "-";
@@ -485,8 +491,8 @@ export default function CoachPage() {
   };
 
   const sendEmailReminders = async () => {
-    const pendingStudents = students.filter(s => s.payment_status !== "settled" && s.email);
-    const noEmailStudents = students.filter(s => s.payment_status !== "settled" && !s.email);
+    const pendingStudents = students.filter(s => isDue(s) && s.email);
+    const noEmailStudents = students.filter(s => isDue(s) && !s.email);
 
     if (pendingStudents.length === 0) {
       alert(noEmailStudents.length > 0
@@ -545,7 +551,7 @@ export default function CoachPage() {
   const stats = useMemo(() => {
     const total = students.length;
     const paid = students.filter((s) => s.payment_status === "settled").length;
-    const pending = total - paid;
+    const pending = students.filter(isDue).length;
     const newThisMonth = students.filter((s) => istMonthOfTimestamp(s.created_at) === currentMonthYear).length;
     return { total, paid, pending, newThisMonth };
   }, [students, currentMonthYear]);
@@ -579,6 +585,7 @@ export default function CoachPage() {
     return rows;
   })();
   const historyPaidCount = historyRows.filter((r) => r.rec && r.rec.status === "settled").length;
+  const historyDueCount = historyRows.filter((r) => r.rec?.status !== "settled" && r.rec?.status !== "not_enrolled").length;
   const historyTotalPaid = historyRows.reduce(
     (sum, r) => sum + (r.rec && r.rec.status === "settled" ? Number(r.rec.amount_paid || 0) : 0), 0
   );
@@ -818,6 +825,18 @@ export default function CoachPage() {
                   </select>
                 </div>
 
+                <label className="sm:col-span-2 flex items-start gap-3 p-3 bg-sky-500/10 border border-sky-500/30 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newStudentStartNext}
+                    onChange={(e) => setNewStudentStartNext(e.target.checked)}
+                    className="mt-0.5 w-5 h-5 accent-sky-400"
+                  />
+                  <span className="text-[11px] font-mono text-sky-200 leading-relaxed">
+                    ⏭️ Start from next month ({monthLabelOf(shiftMonth(currentMonthYear, 1))}) — joins now, no fee this month.
+                  </span>
+                </label>
+
                 <motion.button
                   whileHover={{ y: -2, boxShadow: "0 12px 30px rgba(163,230,53,0.3)" }}
                   whileTap={{ scale: 0.97 }}
@@ -920,7 +939,8 @@ export default function CoachPage() {
                       ) : (
                         filteredStudents.map((student) => {
                           const isNew = istMonthOfTimestamp(student.created_at) === currentMonthYear;
-                          const isUnpaid = student.payment_status !== "settled";
+                          const isUnpaid = isDue(student);
+                          const noFee = student.payment_status === "not_enrolled";
 
                           // Attendance logic for today
                           const todayAtt = student.student_attendance?.find(a => a.date === todayStr);
@@ -983,6 +1003,10 @@ export default function CoachPage() {
                                     <span className="px-2 py-0.5 text-[9px] font-mono uppercase bg-lime-400/10 border border-lime-400/30 text-lime-400 whitespace-nowrap inline-flex items-center justify-center">
                                       ✅ Paid
                                     </span>
+                                  ) : noFee ? (
+                                    <span className="px-2 py-0.5 text-[9px] font-mono uppercase border border-amber-500/40 text-amber-300 whitespace-nowrap">
+                                      {student.payment_method === "Paused" ? "⏸️ Paused" : "No fee"}
+                                    </span>
                                   ) : (
                                     <motion.span
                                       animate={{ opacity: [1, 0.5, 1] }}
@@ -1003,6 +1027,15 @@ export default function CoachPage() {
                                     ⚠️ Short by ₹{(feeDueFor(student) - Number(student.amount_paid || 0)).toLocaleString("en-IN")}
                                   </div>
                                 )}
+{(isUnpaid || student.payment_method === "Paused") && (
+<button
+type="button"
+onClick={() => (student.payment_method === "Paused" ? resumeStudentMonth : pauseStudentMonth)(student, currentMonthYear, loadCoachData)}
+className="mr-1.5 px-2 py-1 text-[10px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+{student.payment_method === "Paused" ? "▶️ Resume" : "⏸️ Pause"}
+</button>
+)}
                                 <button
                                   type="button"
                                   onClick={() => setHistoryStudentId(student.id)}
@@ -1239,8 +1272,8 @@ export default function CoachPage() {
                     <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500 mt-1">Total Paid</span>
                   </div>
                   <div className="p-2 bg-neutral-900 border border-neutral-800">
-                    <span className={`block text-lg font-black leading-none ${historyRows.length - historyPaidCount > 0 ? "text-red-400" : "text-neutral-500"}`}>
-                      {historyRows.length - historyPaidCount}
+                    <span className={`block text-lg font-black leading-none ${historyDueCount > 0 ? "text-red-400" : "text-neutral-500"}`}>
+                      {historyDueCount}
                     </span>
                     <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500 mt-1">Months Due</span>
                   </div>
@@ -1248,6 +1281,21 @@ export default function CoachPage() {
               </div>
 
               <div className="overflow-y-auto p-3 space-y-2">
+{(() => {
+const next = shiftMonth(currentMonthYear, 1);
+const rec = historyStudent.student_payments?.find((p) => p.month_year === next);
+const paused = isPaused(rec);
+if (rec && !paused) return null;
+return (
+<button
+type="button"
+onClick={() => (paused ? resumeStudentMonth : pauseStudentMonth)(historyStudent, next, loadCoachData)}
+className="w-full h-10 text-[10px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+{paused ? "▶️ Resume" : "⏸️ Pause"} next month · {monthLabelOf(next)}
+</button>
+);
+})()}
                 {historyRows.map(({ ym, rec }) => {
                   const paid = !!rec && rec.status === "settled";
                   const when = rec ? (rec.updated_at || rec.created_at) : null;
@@ -1262,12 +1310,25 @@ export default function CoachPage() {
                           <span className="px-2 py-1 text-[10px] font-mono uppercase bg-lime-400/10 border border-lime-400/30 text-lime-400 font-black">
                             ✅ Paid ₹{Number(rec!.amount_paid || 0).toLocaleString("en-IN")}{Number(rec!.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""}
                           </span>
+                        ) : isPaused(rec) ? (
+                          <span className="px-2 py-1 text-[10px] font-mono uppercase bg-amber-500/10 border border-amber-500/40 text-amber-300 font-black whitespace-nowrap">⏸️ Paused</span>
+                        ) : rec?.status === "not_enrolled" ? (
+                          <span className="text-[10px] font-mono uppercase text-neutral-400">No fee</span>
                         ) : (
                           <span className="px-2 py-1 text-[10px] font-mono uppercase bg-red-500/15 border border-red-500/40 text-red-400 font-black">
                             ⚠️ Due ₹{FIXED_COACHING_FEE.toLocaleString("en-IN")}
                           </span>
                         )}
                       </div>
+                      {(isPaused(rec) || (!paid && rec?.status !== "not_enrolled")) && (
+<button
+type="button"
+onClick={() => (isPaused(rec) ? resumeStudentMonth : pauseStudentMonth)(historyStudent, ym, loadCoachData)}
+className="w-full h-10 text-[10px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+{isPaused(rec) ? "▶️ Resume" : "⏸️ Pause"} this month
+</button>
+)}
                       {paid && (
                         <span className="block text-[10px] font-mono text-neutral-400">
                           {rec!.payment_method || "-"}{rec!.collected_by ? ` · by ${rec!.collected_by}` : ""}{when ? ` · paid on ${fmtDay(when)}` : ""}

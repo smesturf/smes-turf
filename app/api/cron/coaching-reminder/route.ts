@@ -31,7 +31,8 @@ export async function GET(request: Request) {
     const pendingStudents = stData.filter((student: any) => {
       if (!student.email) return false;
       const currentMonthRecord = student.student_payments?.find((p: any) => p.month_year === currentMonthYear);
-      const isPaid = currentMonthRecord && currentMonthRecord.status === "settled";
+      // "not_enrolled" covers paused and not-yet-started months: nothing is due
+        const isPaid = currentMonthRecord && ["settled", "not_enrolled"].includes(currentMonthRecord.status);
       return !isPaid; // Keep if NOT paid
     });
 

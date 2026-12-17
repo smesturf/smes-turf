@@ -12,7 +12,8 @@ import AuditLogPanel from "../components/AuditLogPanel";
 import BackLogoutGuard from "../components/BackLogoutGuard";
 import UpiQr from "../components/UpiQr";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
-import { easeOut, fadeUp, stagger, rowItem, getTodayStr, getTomorrowStr, coachingInputCls, coachingLabelCls, shiftMonth, monthLabelOf, istMonthOfTimestamp, istDayOfTimestamp, fmtAddedOn, isDue, COACHING_START_MONTH, HALF_FEE_FROM_DAY, type BatchTabType } from "../lib/staffShared";
+import { easeOut, fadeUp, stagger, rowItem, getTodayStr, getTomorrowStr, coachingInputCls, coachingLabelCls, shiftMonth, monthLabelOf, istMonthOfTimestamp, istDayOfTimestamp, fmtAddedOn, isDue, COACHING_START_MONTH, HALF_FEE_FROM_DAY, nextMonthLabel, PAUSED_METHOD, isPaused, type BatchTabType } from "../lib/staffShared";
+import { pauseStudentMonth, resumeStudentMonth } from "../lib/pause";
 import { DAY_NAMES, ALL_SLOT_LABELS, SLOT_STEP, RANGE_MIN, RANGE_MAX, TimeRange, minsToLabel, FROM_OPTIONS, TO_OPTIONS, rangesToSlots, slotsToRanges, rangesText } from "../lib/slotRanges";
 
 /* ------------------------------------------------------------------ */
@@ -58,6 +59,7 @@ export default function AdminPage() {
   const [adminNewStudentEmail, setAdminNewStudentEmail] = useState("");
   const [adminNewStudentBatch, setAdminNewStudentBatch] = useState<BatchTabType>("Morning Batch");
   const [adminNewStudentMethod, setAdminNewStudentMethod] = useState("UPI");
+  const [adminNewStudentStartNext, setAdminNewStudentStartNext] = useState(false); // joins now, pays from next month
   const [adminSelectedStudentId, setAdminSelectedStudentId] = useState("");
   const [adminExistingMethod, setAdminExistingMethod] = useState("UPI");
   const [isSendingEmails, setIsSendingEmails] = useState(false);
@@ -571,6 +573,24 @@ export default function AdminPage() {
       .select().single();
 
     if (stError || !student) { alert(stError?.message || "Enrollment failure"); return; }
+
+    if (adminNewStudentStartNext) {
+      // Joins now but starts from next month: nothing is due for the current month
+      const { error: nmError } = await supabase.from("student_payments").insert([{
+        student_id: student.id,
+        month_year: currentMonthYear,
+        status: "not_enrolled",
+        amount_paid: 0,
+        payment_method: null,
+      }]);
+      if (nmError) { alert(nmError.message); return; }
+      await logAudit(who, { action: "student_enrolled_next_month", entityType: "student", entityId: String(student.id), summary: `Enrolled ${adminNewStudentName} — starts from ${nextMonthLabel(currentMonthYear)}` });
+      alert(`✅ ${adminNewStudentName} enrolled in ${adminNewStudentBatch}. No fee this month — starts from ${nextMonthLabel(currentMonthYear)}.`);
+      setAdminNewStudentName(""); setAdminNewStudentPhone(""); setAdminNewStudentDOB(""); setAdminNewStudentEmail(""); setAdminNewStudentBatch("Morning Batch");
+      setAdminNewStudentFeeType("full"); setAdminNewStudentStartNext(false);
+      loadAcademyData();
+      return;
+    }
 
     const { error: pmError } = await supabase
       .from("student_payments")
@@ -2050,6 +2070,7 @@ export default function AdminPage() {
     return rows;
   })();
   const historyPaidCount = historyRows.filter((r) => r.rec && r.rec.status === "settled").length;
+  const historyDueCount = historyRows.filter((r) => r.rec?.status !== "settled" && r.rec?.status !== "not_enrolled").length;
   const historyTotalPaid = historyRows.reduce(
     (sum, r) => sum + (r.rec && r.rec.status === "settled" ? Number(r.rec.amount_paid || 0) : 0), 0
   );
@@ -2431,7 +2452,18 @@ export default function AdminPage() {
                               </select>
                             </div>
                           </div>
-                          {isHalfFeeEligible ? (
+                          <label className="flex items-start gap-3 p-3 bg-sky-500/10 border border-sky-500/30 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={adminNewStudentStartNext}
+                              onChange={(e) => setAdminNewStudentStartNext(e.target.checked)}
+                              className="mt-0.5 w-5 h-5 accent-sky-400"
+                            />
+                            <span className="text-[11px] font-mono text-sky-200 leading-relaxed">
+                              ⏭️ Start from next month ({nextMonthLabel(currentMonthYear)}) — joins now, no fee this month.
+                            </span>
+                          </label>
+                          {adminNewStudentStartNext ? null : isHalfFeeEligible ? (
                             <div className="space-y-2.5 p-3 bg-amber-500/10 border border-amber-500/30">
                               <p className="text-[11px] font-mono text-amber-200 leading-relaxed">
                                 📅 Joining after the 12th: you can collect half the fee for this first month. From next month it is the full fee.
@@ -2467,7 +2499,7 @@ export default function AdminPage() {
                             type="submit"
                             className="w-full min-h-[52px] bg-lime-400 hover:bg-lime-300 text-black font-mono font-black text-xs uppercase tracking-widest transition-colors"
                           >
-                            Enroll & Mark Paid · ₹{enrollFee.toLocaleString("en-IN")}
+                            {adminNewStudentStartNext ? `Enroll · Starts ${nextMonthLabel(currentMonthYear)}` : `Enroll & Mark Paid · ₹${enrollFee.toLocaleString("en-IN")}`}
                           </motion.button>
                         </motion.form>
                       ) : (
@@ -2807,6 +2839,7 @@ export default function AdminPage() {
                       {filteredAcademyStudents.map((s) => {
                         const isUnpaid = isDue(s);
                         const notEnrolled = s.payment_status === "not_enrolled";
+                        const paused = notEnrolled && s.payment_method === PAUSED_METHOD;
                         const todayAtt = s.student_attendance?.find((a: any) => a.date === getTodayStr());
                         const isPresent = todayAtt?.status === "Present";
                         const isAbsent = todayAtt?.status === "Absent";
@@ -2833,7 +2866,9 @@ export default function AdminPage() {
                                   📞 {s.phone}
                                 </a>
                               </div>
-                              {notEnrolled ? (
+                              {paused ? (
+                                <span className="px-2 py-1 text-[10px] font-mono uppercase bg-amber-500/10 border border-amber-500/40 text-amber-300 font-black whitespace-nowrap">⏸️ Paused</span>
+                              ) : notEnrolled ? (
                                 <span className="px-2 py-1 text-[10px] font-mono uppercase bg-neutral-900 border border-neutral-700 text-neutral-400 font-black shrink-0 whitespace-nowrap">Joined later</span>
                               ) : isUnpaid ? (
                                 <motion.span
@@ -2872,6 +2907,15 @@ export default function AdminPage() {
                             </div>
 
                             <div className="grid grid-cols-3 gap-2">
+                              {(isUnpaid || paused) && (
+                                <button
+                                  type="button"
+                                  onClick={() => (paused ? resumeStudentMonth(s, feeMonth, loadAcademyData) : pauseStudentMonth(s, feeMonth, loadAcademyData))}
+                                  className="col-span-3 h-10 text-[10px] font-mono font-black uppercase tracking-wider bg-amber-500/10 border border-amber-500/40 text-amber-300 active:bg-amber-500/30"
+                                >
+                                  {paused ? "▶️ Resume" : "⏸️ Pause"} · {feeMonthLabel}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openEditStudent(s)}
@@ -2924,6 +2968,7 @@ export default function AdminPage() {
                           {filteredAcademyStudents.map((s) => {
                             const isUnpaid = isDue(s);
                         const notEnrolled = s.payment_status === "not_enrolled";
+                        const paused = notEnrolled && s.payment_method === PAUSED_METHOD;
                             const todayAtt = s.student_attendance?.find((a: any) => a.date === getTodayStr());
                             const isPresent = todayAtt?.status === "Present";
                             const isAbsent = todayAtt?.status === "Absent";
@@ -2956,6 +3001,14 @@ export default function AdminPage() {
                                       >
                                         🧾 History
                                       </button>
+                                      {(isUnpaid || paused) && (
+                                        <button
+                                          onClick={() => (paused ? resumeStudentMonth(s, feeMonth, loadAcademyData) : pauseStudentMonth(s, feeMonth, loadAcademyData))}
+                                          className="px-2 py-0.5 text-[9px] font-mono uppercase bg-amber-500/10 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 transition-colors"
+                                        >
+                                          {paused ? "▶️ Resume" : "⏸️ Pause"}
+                                        </button>
+                                      )}
                                       <button
                                         onClick={() => deleteStudent(s.id, s.name)}
                                         className="px-2 py-0.5 text-[9px] font-mono uppercase bg-neutral-900 hover:bg-red-600 border border-neutral-800 hover:border-red-500 text-red-400 hover:text-white transition-colors"
@@ -2973,7 +3026,9 @@ export default function AdminPage() {
                                   <div className="text-[11px] text-neutral-500 truncate max-w-[180px]">{s.email || "-"}</div>
                                 </td>
                                 <td className="p-4 text-center">
-                                  {notEnrolled ? (
+                                  {paused ? (
+                                <span className="px-2 py-1 text-[10px] font-mono uppercase bg-amber-500/10 border border-amber-500/40 text-amber-300 font-black whitespace-nowrap">⏸️ Paused</span>
+                              ) : notEnrolled ? (
                                 <span className="px-2 py-1 text-[10px] font-mono uppercase bg-neutral-900 border border-neutral-700 text-neutral-400 font-black shrink-0 whitespace-nowrap">Joined later</span>
                               ) : isUnpaid ? (
                                     <motion.span
@@ -4507,8 +4562,8 @@ export default function AdminPage() {
                     <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500 mt-1">Total Paid</span>
                   </div>
                   <div className="p-2 bg-neutral-900 border border-neutral-800">
-                    <span className={`block text-lg font-black leading-none ${historyRows.length - historyPaidCount > 0 ? "text-red-400" : "text-neutral-500"}`}>
-                      {historyRows.length - historyPaidCount}
+                    <span className={`block text-lg font-black leading-none ${historyDueCount > 0 ? "text-red-400" : "text-neutral-500"}`}>
+                      {historyDueCount}
                     </span>
                     <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500 mt-1">Months Due</span>
                   </div>
@@ -4518,6 +4573,7 @@ export default function AdminPage() {
               <div className="overflow-y-auto p-3 space-y-2">
                 {historyRows.map(({ ym, rec }) => {
                   const paid = rec && rec.status === "settled";
+                  const paused = isPaused(rec);
                   const when = rec ? (rec.updated_at || rec.created_at) : null;
                   return (
                     <div
@@ -4530,6 +4586,10 @@ export default function AdminPage() {
                           <span className="px-2 py-1 text-[10px] font-mono uppercase bg-lime-400/10 border border-lime-400/30 text-lime-400 font-black">
                             ✅ Paid ₹{Number(rec.amount_paid || 0).toLocaleString("en-IN")}{Number(rec.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""}
                           </span>
+                        ) : paused ? (
+                          <span className="px-2 py-1 text-[10px] font-mono uppercase bg-amber-500/10 border border-amber-500/40 text-amber-300 font-black whitespace-nowrap">⏸️ Paused</span>
+                        ) : rec?.status === "not_enrolled" ? (
+                          <span className="text-[10px] font-mono uppercase text-neutral-400">No fee</span>
                         ) : (
                           <span className="px-2 py-1 text-[10px] font-mono uppercase bg-red-500/15 border border-red-500/40 text-red-400 font-black">
                             ⚠️ Due ₹{FIXED_COACHING_FEE.toLocaleString("en-IN")}
@@ -4551,7 +4611,15 @@ export default function AdminPage() {
                             ↩️ Undo
                           </button>
                         </div>
-                      ) : (
+                      ) : paused ? (
+                        <button
+                          type="button"
+                          onClick={() => resumeStudentMonth(historyStudent, ym, loadAcademyData)}
+                          className="w-full h-10 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-black uppercase tracking-widest"
+                        >
+                          ▶️ Resume this month
+                        </button>
+                      ) : rec?.status === "not_enrolled" ? null : (
                         <div className="space-y-2">
                           {halfFeeAllowed(historyStudent, ym) && (() => {
                             const key = `${historyStudent.id}:${ym}`;
@@ -4602,6 +4670,13 @@ export default function AdminPage() {
                             </button>
                           ))}
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => pauseStudentMonth(historyStudent, ym, loadAcademyData)}
+                          className="w-full h-10 border border-amber-500/40 text-amber-300 text-[10px] font-mono font-black uppercase tracking-widest"
+                        >
+                          ⏸️ Pause this month
+                        </button>
                         </div>
                       )}
                     </div>

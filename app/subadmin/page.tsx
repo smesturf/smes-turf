@@ -8,9 +8,11 @@ import BackLogoutGuard from "../components/BackLogoutGuard";
 import StudentApplications from "../components/StudentApplications";
 import { getCurrentStaff, requireStaff, logPayment, ROLE_LABEL, type StaffInfo } from "../lib/staff";
 import { downloadMasterReport } from "../lib/excelReport";
+import { logAudit } from "../lib/audit";
 import UpiQr from "../components/UpiQr";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
-import { easeOut, fadeUp, stagger, rowItem, getTodayStr, getTomorrowStr, shiftMonth, monthLabelOf, istMonthOfTimestamp, istDayOfTimestamp, fmtAddedOn, isDue, COACHING_START_MONTH, HALF_FEE_FROM_DAY, type BatchTabType } from "../lib/staffShared";
+import { easeOut, fadeUp, stagger, rowItem, getTodayStr, getTomorrowStr, shiftMonth, monthLabelOf, istMonthOfTimestamp, istDayOfTimestamp, fmtAddedOn, isDue, COACHING_START_MONTH, HALF_FEE_FROM_DAY, nextMonthLabel, PAUSED_METHOD, isPaused, type BatchTabType } from "../lib/staffShared";
+import { pauseStudentMonth, resumeStudentMonth } from "../lib/pause";
 
 /* ------------------------------------------------------------------ */
 /* Motion Presets                                                     */
@@ -55,6 +57,7 @@ export default function SubAdminPage() {
   const [adminNewStudentEmail, setAdminNewStudentEmail] = useState("");
   const [adminNewStudentBatch, setAdminNewStudentBatch] = useState<BatchTabType>("Morning Batch");
   const [adminNewStudentMethod, setAdminNewStudentMethod] = useState("UPI");
+  const [adminNewStudentStartNext, setAdminNewStudentStartNext] = useState(false); // joins now, pays from next month
   const [adminSelectedStudentId, setAdminSelectedStudentId] = useState("");
   const [adminExistingMethod, setAdminExistingMethod] = useState("UPI");
   const [isSendingEmails, setIsSendingEmails] = useState(false);
@@ -528,6 +531,24 @@ export default function SubAdminPage() {
       .select().single();
 
     if (stError || !student) { alert(stError?.message || "Enrollment failure"); return; }
+
+    if (adminNewStudentStartNext) {
+      // Joins now but starts from next month: nothing is due for the current month
+      const { error: nmError } = await supabase.from("student_payments").insert([{
+        student_id: student.id,
+        month_year: currentMonthYear,
+        status: "not_enrolled",
+        amount_paid: 0,
+        payment_method: null,
+      }]);
+      if (nmError) { alert(nmError.message); return; }
+      await logAudit(who, { action: "student_enrolled_next_month", entityType: "student", entityId: String(student.id), summary: `Enrolled ${adminNewStudentName} — starts from ${nextMonthLabel(currentMonthYear)}` });
+      alert(`✅ ${adminNewStudentName} enrolled in ${adminNewStudentBatch}. No fee this month — starts from ${nextMonthLabel(currentMonthYear)}.`);
+      setAdminNewStudentName(""); setAdminNewStudentPhone(""); setAdminNewStudentDOB(""); setAdminNewStudentEmail(""); setAdminNewStudentBatch("Morning Batch");
+      setAdminNewStudentFeeType("full"); setAdminNewStudentStartNext(false);
+      loadAcademyData();
+      return;
+    }
 
     const { error: pmError } = await supabase
       .from("student_payments")
@@ -1635,6 +1656,7 @@ export default function SubAdminPage() {
     return rows;
   })();
   const historyPaidCount = historyRows.filter((r) => r.rec && r.rec.status === "settled").length;
+  const historyDueCount = historyRows.filter((r) => r.rec?.status !== "settled" && r.rec?.status !== "not_enrolled").length;
   const historyTotalPaid = historyRows.reduce(
     (sum, r) => sum + (r.rec && r.rec.status === "settled" ? Number(r.rec.amount_paid || 0) : 0), 0
   );
@@ -1970,7 +1992,18 @@ export default function SubAdminPage() {
                             <option value="Cash">Cash</option>
                           </select>
                         </div>
-                        {isHalfFeeEligible ? (
+                        <label className="flex items-start gap-3 p-3 bg-sky-500/10 border border-sky-500/30 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={adminNewStudentStartNext}
+                            onChange={(e) => setAdminNewStudentStartNext(e.target.checked)}
+                            className="mt-0.5 w-5 h-5 accent-sky-400"
+                          />
+                          <span className="text-[11px] font-mono text-sky-200 leading-relaxed">
+                            ⏭️ Start from next month ({nextMonthLabel(currentMonthYear)}) — joins now, no fee this month.
+                          </span>
+                        </label>
+                        {adminNewStudentStartNext ? null : isHalfFeeEligible ? (
                           <div className="space-y-2.5 p-3 bg-amber-500/10 border border-amber-500/30">
                             <p className="text-[11px] font-mono text-amber-200 leading-relaxed">
                               📅 Joining after the 12th: you can collect half the fee for this first month. From next month it is the full fee.
@@ -2007,7 +2040,7 @@ export default function SubAdminPage() {
                           type="submit"
                           className="w-full bg-lime-400 hover:bg-lime-300 text-black font-mono font-black py-4 text-xs uppercase tracking-widest transition-colors"
                         >
-                          Enroll & Mark Paid · ₹{enrollFee.toLocaleString("en-IN")}
+                          {adminNewStudentStartNext ? `Enroll · Starts ${nextMonthLabel(currentMonthYear)}` : `Enroll & Mark Paid · ₹${enrollFee.toLocaleString("en-IN")}`}
                         </motion.button>
                       </motion.form>
                     ) : (
@@ -2352,6 +2385,15 @@ export default function SubAdminPage() {
                               🧾 History
                             </button>
                           </div>
+{(isUnpaid || (s.payment_status === "not_enrolled" && s.payment_method === PAUSED_METHOD)) && (
+<button
+type="button"
+onClick={() => ((s.payment_status === "not_enrolled" && s.payment_method === PAUSED_METHOD) ? resumeStudentMonth : pauseStudentMonth)(s, feeMonth, loadAcademyData)}
+className="w-full h-10 text-[10px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+{(s.payment_status === "not_enrolled" && s.payment_method === PAUSED_METHOD) ? "▶️ Resume" : "⏸️ Pause"}
+</button>
+)}
                           <div className="grid grid-cols-2 gap-2 text-[11px] bg-neutral-950/60 p-2.5 border border-neutral-900 font-mono">
                             <div>
                               <span className="block text-[9px] uppercase tracking-widest text-neutral-500 font-black mb-0.5">Contact</span>
@@ -2374,7 +2416,7 @@ export default function SubAdminPage() {
                               </motion.span>
                             ) : (
                               <span className="px-2.5 py-1 text-[10px] font-mono uppercase bg-lime-400/10 border border-lime-400/30 text-lime-400 font-black">
-                                {s.payment_status === "not_enrolled" ? "Joined later" : `✅ Paid ₹${Number(s.amount_paid || 0).toLocaleString("en-IN")}${Number(s.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""} · ${s.payment_method}${s.collected_by ? ` · by ${s.collected_by}` : ""}`}
+                                {s.payment_status === "not_enrolled" ? (s.payment_method === PAUSED_METHOD ? "⏸️ Paused" : "Joined later") : `✅ Paid ₹${Number(s.amount_paid || 0).toLocaleString("en-IN")}${Number(s.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""} · ${s.payment_method}${s.collected_by ? ` · by ${s.collected_by}` : ""}`}
                               </span>
                             )}
                           </div>
@@ -2446,6 +2488,15 @@ export default function SubAdminPage() {
                                   >
                                     🧾 History
                                   </button>
+{(isUnpaid || (s.payment_status === "not_enrolled" && s.payment_method === PAUSED_METHOD)) && (
+<button
+type="button"
+onClick={() => ((s.payment_status === "not_enrolled" && s.payment_method === PAUSED_METHOD) ? resumeStudentMonth : pauseStudentMonth)(s, feeMonth, loadAcademyData)}
+className="px-2 py-0.5 text-[9px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+{(s.payment_status === "not_enrolled" && s.payment_method === PAUSED_METHOD) ? "▶️ Resume" : "⏸️ Pause"}
+</button>
+)}
                                 </div>
                                 <div className="text-[10px] font-mono text-neutral-500 mt-0.5">
                                   DOB: {s.dob ? new Date(s.dob).toLocaleDateString("en-GB") : "-"}
@@ -2466,7 +2517,7 @@ export default function SubAdminPage() {
                                   </motion.span>
                                 ) : (
                                   <span className="px-2 py-0.5 text-[10px] font-mono uppercase bg-lime-400/10 border border-lime-400/30 text-lime-400 font-black whitespace-nowrap">
-                                    {s.payment_status === "not_enrolled" ? "Joined later" : `✅ Paid ₹${Number(s.amount_paid || 0).toLocaleString("en-IN")}${Number(s.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""} · ${s.payment_method}${s.collected_by ? ` · by ${s.collected_by}` : ""}`}
+                                    {s.payment_status === "not_enrolled" ? (s.payment_method === PAUSED_METHOD ? "⏸️ Paused" : "Joined later") : `✅ Paid ₹${Number(s.amount_paid || 0).toLocaleString("en-IN")}${Number(s.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""} · ${s.payment_method}${s.collected_by ? ` · by ${s.collected_by}` : ""}`}
                                   </span>
                                 )}
                               </td>
@@ -3717,8 +3768,8 @@ export default function SubAdminPage() {
                     <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500 mt-1">Total Paid</span>
                   </div>
                   <div className="p-2 bg-neutral-900 border border-neutral-800">
-                    <span className={`block text-lg font-black leading-none ${historyRows.length - historyPaidCount > 0 ? "text-red-400" : "text-neutral-500"}`}>
-                      {historyRows.length - historyPaidCount}
+                    <span className={`block text-lg font-black leading-none ${historyDueCount > 0 ? "text-red-400" : "text-neutral-500"}`}>
+                      {historyDueCount}
                     </span>
                     <span className="block text-[9px] font-mono uppercase tracking-widest text-neutral-500 mt-1">Months Due</span>
                   </div>
@@ -3728,6 +3779,7 @@ export default function SubAdminPage() {
               <div className="overflow-y-auto p-3 space-y-2">
                 {historyRows.map(({ ym, rec }) => {
                   const paid = rec && rec.status === "settled";
+                  const paused = isPaused(rec);
                   const when = rec ? (rec.updated_at || rec.created_at) : null;
                   const key = `${historyStudent.id}:${ym}`;
                   const canHalf = halfFeeAllowed(historyStudent, ym);
@@ -3743,6 +3795,10 @@ export default function SubAdminPage() {
                           <span className="px-2 py-1 text-[10px] font-mono uppercase bg-lime-400/10 border border-lime-400/30 text-lime-400 font-black">
                             ✅ Paid ₹{Number(rec.amount_paid || 0).toLocaleString("en-IN")}{Number(rec.amount_paid || 0) < FIXED_COACHING_FEE ? " (half)" : ""}
                           </span>
+                        ) : paused ? (
+                          <span className="px-2 py-1 text-[10px] font-mono uppercase bg-amber-500/10 border border-amber-500/40 text-amber-300 font-black whitespace-nowrap">⏸️ Paused</span>
+                        ) : rec?.status === "not_enrolled" ? (
+                          <span className="text-[10px] font-mono uppercase text-neutral-400">No fee</span>
                         ) : (
                           <span className="px-2 py-1 text-[10px] font-mono uppercase bg-red-500/15 border border-red-500/40 text-red-400 font-black">
                             ⚠️ Due ₹{FIXED_COACHING_FEE.toLocaleString("en-IN")}
@@ -3755,8 +3811,23 @@ export default function SubAdminPage() {
                           {rec.payment_method}{rec.collected_by ? ` · by ${rec.collected_by}` : ""}
                           {when ? ` · ${new Date(when).toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" })}` : ""}
                         </span>
-                      ) : (
+                      ) : paused ? (
+<button
+type="button"
+onClick={() => (true ? resumeStudentMonth : pauseStudentMonth)(historyStudent, ym, loadAcademyData)}
+className="w-full h-10 text-[10px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+▶️ Resume this month
+</button>
+) : rec?.status === "not_enrolled" ? null : (
                         <div className="space-y-2">
+<button
+type="button"
+onClick={() => (false ? resumeStudentMonth : pauseStudentMonth)(historyStudent, ym, loadAcademyData)}
+className="w-full h-10 text-[10px] bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono font-black uppercase"
+>
+⏸️ Pause this month
+</button>
                           {canHalf && (
                             <div className="space-y-1.5 p-2 bg-amber-500/10 border border-amber-500/30">
                               <p className="text-[10px] font-mono text-amber-200">Joined after the 12th: pick the fee to collect.</p>

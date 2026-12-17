@@ -397,7 +397,8 @@ export async function downloadMasterReport(input: ReportInput) {
       }
     });
   });
-  const pendingMonth = Math.max(0, activeStudents.length - settledMonth);
+  const noFeeMonth = activeStudents.filter((s) => (s.student_payments || []).some((p: any) => p.month_year === ym && p.status === "not_enrolled")).length;
+  const pendingMonth = Math.max(0, activeStudents.length - settledMonth - noFeeMonth);
 
   const sorted = [...activeStudents].sort((a, b) => {
     const rank = (s: any) => (s.batch === "Morning Batch" ? 0 : s.batch === "Evening Batch" ? 1 : 2);
@@ -756,8 +757,8 @@ export async function downloadMasterReport(input: ReportInput) {
       const joinMonth = joinDay ? joinDay.slice(0, 7) : ""; // YYYY-MM
       const afterJoin = (m: string) => !joinMonth || m >= joinMonth;
       const pending = left
-        ? allMonths.filter((m) => afterJoin(m) && pays[m] && pays[m].status !== "settled").length
-        : allMonths.filter((m) => afterJoin(m) && (!pays[m] || pays[m].status !== "settled")).length;
+        ? allMonths.filter((m) => afterJoin(m) && pays[m] && !["settled", "not_enrolled"].includes(pays[m].status)).length
+        : allMonths.filter((m) => afterJoin(m) && (!pays[m] || !["settled", "not_enrolled"].includes(pays[m].status))).length;
       const leftOn = left ? new Date(s.deleted_at).toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : "";
       const row: any[] = [
         i + 1,
@@ -790,6 +791,7 @@ export async function downloadMasterReport(input: ReportInput) {
         row.push(
           partial ? `◐ ${partLabel} ${p.status === "settled" ? "SETTLED" : "PAID"}`
             : p && p.status === "settled" ? "✔ SETTLED"
+            : p && p.status === "not_enrolled" ? (p.payment_method === "Paused" ? "⏸ PAUSED" : "—")
             : !p && left ? "—"
             : "✖ PENDING"
         );

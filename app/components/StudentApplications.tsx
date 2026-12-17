@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
+import { nextMonthLabel } from "../lib/staffShared";
 
 type Application = {
   id: string;
@@ -14,6 +15,9 @@ type Application = {
 };
 
 const FIXED_COACHING_FEE = 2500;
+
+const currentIstMonth = () =>
+  new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7);
 
 const fmtWhen = (ts: string) =>
   new Date(ts).toLocaleString("en-GB", {
@@ -42,6 +46,7 @@ export default function StudentApplications({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false); // closed until the staff member taps the button
+  const [startNext, setStartNext] = useState<Record<string, boolean>>({}); // per request: joins now, pays from next month
   const channelId = useRef(`student-apps-${role}-${Math.random().toString(36).slice(2, 8)}`);
 
   const load = async () => {
@@ -115,16 +120,20 @@ export default function StudentApplications({
         return;
       }
 
-      const { error: stErr } = await supabase.from("students").insert([
-        {
-          name: app.name,
-          phone: app.phone,
-          dob: app.dob || null,
-          email: app.email || null,
-          batch: app.batch,
-          monthly_fee: FIXED_COACHING_FEE,
-        },
-      ]);
+      const { data: newStudent, error: stErr } = await supabase
+        .from("students")
+        .insert([
+          {
+            name: app.name,
+            phone: app.phone,
+            dob: app.dob || null,
+            email: app.email || null,
+            batch: app.batch,
+            monthly_fee: FIXED_COACHING_FEE,
+          },
+        ])
+        .select()
+        .single();
 
       if (stErr) {
         // Put it back so nothing is lost
@@ -137,7 +146,22 @@ export default function StudentApplications({
         return;
       }
 
-      alert(`✅ ${app.name} added to ${app.batch}. Fee shows as pending until paid.`);
+      const startsNext = !!startNext[app.id];
+      if (startsNext && newStudent) {
+        // No fee for the current month: a "not_enrolled" record is ignored by dues, reminders and reports
+        const { error: nmErr } = await supabase.from("student_payments").insert([
+          { student_id: newStudent.id, month_year: currentIstMonth(), status: "not_enrolled", amount_paid: 0, payment_method: null },
+        ]);
+        if (nmErr) {
+          alert(`${app.name} was added, but starting from next month could not be saved: ${nmErr.message}\n\nUse "Start from next month" when enrolling manually, or mark this month as not due.`);
+        }
+      }
+
+      alert(
+        startsNext
+          ? `✅ ${app.name} added to ${app.batch}. No fee this month — starts from ${nextMonthLabel(currentIstMonth())}.`
+          : `✅ ${app.name} added to ${app.batch}. Fee shows as pending until paid.`
+      );
       load();
       onAccepted?.();
     } finally {
@@ -218,6 +242,17 @@ export default function StudentApplications({
                       {a.batch} · sent {fmtWhen(a.created_at)}
                     </p>
                   </div>
+                  <label className="flex items-start gap-2.5 p-2 bg-sky-500/10 border border-sky-500/30 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!!startNext[a.id]}
+                      onChange={(e) => setStartNext((m) => ({ ...m, [a.id]: e.target.checked }))}
+                      className="mt-0.5 w-4 h-4 accent-sky-400"
+                    />
+                    <span className="text-[11px] font-mono text-sky-200 leading-relaxed">
+                      ⏭️ Start from next month ({nextMonthLabel(currentIstMonth())}) — no fee this month
+                    </span>
+                  </label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"

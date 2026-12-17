@@ -19,6 +19,8 @@ const LABEL: Record<string, string> = {
   booking_payment_reset: "Payment reset",
   slot_blocked: "Slot blocked",
   slot_unblocked: "Block removed",
+  student_paused: "Student paused",
+  student_resumed: "Student resumed",
   student_removed: "Student removed",
   student_restored: "Student restored",
   student_purged: "Student deleted",

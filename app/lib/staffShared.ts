@@ -58,6 +58,10 @@ export const fmtAddedOn = (ts?: string) =>
 // A student "owes" a month only if they have no settled payment AND had already joined by then
 export const isDue = (s: any) => s.payment_status !== "settled" && s.payment_status !== "not_enrolled";
 
+// Paused month (student temporarily away): stored as "not_enrolled" so dues and reminders skip it
+export const PAUSED_METHOD = "Paused";
+export const isPaused = (rec: any) => rec?.status === "not_enrolled" && rec?.payment_method === PAUSED_METHOD;
+
 // Coaching started in September 2026 — no earlier months are shown anywhere
 export const COACHING_START_MONTH = "2026-09";
 
@@ -65,3 +69,8 @@ export const COACHING_START_MONTH = "2026-09";
 export const HALF_FEE_FROM_DAY = 13;
 
 export type BatchTabType = "Morning Batch" | "Evening Batch";
+
+// "Starts next month": a student who joins late in the month can be enrolled now but only owes
+// fees from next month. We store this as a "not_enrolled" payment record for the current month,
+// which every screen, report and reminder already treats as "nothing due".
+export const nextMonthLabel = (ym: string) => monthLabelOf(shiftMonth(ym, 1));
